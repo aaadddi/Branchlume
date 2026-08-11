@@ -1,0 +1,194 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Repo {
+  id                String   @id @default(uuid())
+  owner             String
+  name              String
+  isPrivate         Boolean  @default(false) @map("is_private")
+  installationId    String?  @map("installation_id")
+  lastSyncedCursor  String?  @map("last_synced_cursor")
+  lastSyncedAt      DateTime? @map("last_synced_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  // Admin-curated only — controls homepage visibility, unrelated to
+  // per-user access (RepoAccess). Toggled by hand for now.
+  featured          Boolean  @default(false)
+
+  events            Event[]
+  authors           Author[]
+  aggregates        Aggregate[]
+  branches          Branch[]
+  access            RepoAccess[]
+
+  @@unique([owner, name])
+  @@map("repos")
+}
+
+// One row per (user, repo) that a user has explicitly synced from their
+// dashboard — the basis for both "which repos show in my account" and,
+// later, a per-tier synced-repo quota (`count(RepoAccess where userId=X)`).
+// For public repos many users can point at the same underlying Repo without
+// re-ingesting it; for private repos this is also the sole visibility gate.
+model RepoAccess {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repoId    String   @map("repo_id")
+  repo      Repo     @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  addedAt   DateTime @default(now()) @map("added_at")
+
+  @@unique([userId, repoId])
+  @@map("repo_access")
+}
+
+enum EventType {
+  commit
+  merge
+  branch_created
+  pr_merged
+  release_tag
+}
+
+model Event {
+  id             String    @id @default(uuid())
+  repoId         String    @map("repo_id")
+  repo           Repo      @relation(fields: [repoId], references: [id])
+  type           EventType
+  sha            String?
+  parentShas     String[]  @map("parent_shas")
+  authorLogin    String?   @map("author_login")
+  authorName     String?   @map("author_name")
+  authorEmail    String?   @map("author_email")
+  branch         String?
+  timestamp      DateTime
+  messageSummary String?   @map("message_summary")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@unique([repoId, sha, type, branch])
+  @@index([repoId, timestamp])
+  @@index([repoId, authorLogin])
+  @@map("events")
+}
+
+model Author {
+  id     String  @id @default(uuid())
+  repoId String  @map("repo_id")
+  repo   Repo    @relation(fields: [repoId], references: [id])
+  login  String?
+  email  String?
+  name   String?
+
+  @@unique([repoId, login])
+  @@map("authors")
+}
+
+enum Granularity {
+  day
+  week
+  month
+}
+
+model Aggregate {
+  repoId        String      @map("repo_id")
+  repo          Repo        @relation(fields: [repoId], references: [id])
+  bucketStart   DateTime    @map("bucket_start") @db.Date
+  granularity   Granularity
+  commitCount   Int         @default(0) @map("commit_count")
+  mergeCount    Int         @default(0) @map("merge_count")
+  uniqueAuthors Int         @default(0) @map("unique_authors")
+
+  @@id([repoId, bucketStart, granularity])
+  @@map("aggregates")
+}
+
+// Materialized branch spines, one row per merged PR head branch (branches
+// that never got merged can't be drawn as a diverge+rejoin lane, so they're
+// left as raw branch_created events only). Computed/upserted at sync time.
+model Branch {
+  id                String    @id @default(uuid())
+  repoId            String    @map("repo_id")
+  repo              Repo      @relation(fields: [repoId], references: [id])
+  name              String
+  baseSha           String?   @map("base_sha")
+  headSha           String?   @map("head_sha")
+  createdAt         DateTime  @map("created_at")
+  mergedAt          DateTime? @map("merged_at")
+  commitCount       Int       @default(0) @map("commit_count")
+  uniqueAuthors     Int       @default(0) @map("unique_authors")
+  significanceScore Float     @default(0) @map("significance_score")
+  // Deterministic hash of `name` % palette size, assigned at sync time —
+  // stable across re-syncs. An index (not a literal hex) so the client can
+  // resolve it against whichever light/dark palette is active.
+  colorIndex        Int       @default(0) @map("color_index")
+  // Name of the branch this one diverged from (usually the default branch).
+  baseRefName       String?   @map("base_ref_name")
+
+  @@unique([repoId, name])
+  @@index([repoId, significanceScore])
+  @@map("branches")
+}
+
+// --- Auth.js (NextAuth v5) adapter models ---
+// GitHub OAuth login only; access tokens live in Account.access_token,
+// encrypted at rest via Postgres column encryption / pgcrypto in production.
+// GitHub App installation tokens (private repo access) are separate and
+// tracked per-repo via repos.installation_id, not here.
+
+model User {
+  id            String    @id @default(uuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime? @map("email_verified")
+  image         String?
+
+  accounts   Account[]
+  sessions   Session[]
+  repoAccess RepoAccess[]
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(uuid())
+  userId            String  @map("user_id")
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type              String
+  provider          String
+  providerAccountId String  @map("provider_account_id")
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  sessionToken String   @unique @map("session_token")
+  userId       String   @map("user_id")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expires      DateTime
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}

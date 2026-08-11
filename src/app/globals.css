@@ -1,26 +1,83 @@
 @import "tailwindcss";
 
+/* Manual (class-based) dark mode instead of prefers-color-scheme, so the
+   toggle button can override the OS setting. Initial class is set by an
+   inline script in layout.tsx before hydration to avoid a flash. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Light is the primary, hero-carrying theme (warm ivory ground, white
+   cards on shadow) — dark is Tokyo Night, unchanged, reachable from the
+   toggle. Branch/accent hues here are the same values timeline-client.tsx
+   uses internally for the chart itself, just promoted to CSS vars so the
+   rest of the UI (thumbnails, sparklines, pills) can match it exactly. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #faf8f3;
+  --foreground: #1c1c22;
+  --surface: #ffffff;
+  --surface-sunken: #f2efe7;
+  --border: #ece7da;
+  --muted: #6c6b78;
+  --muted-faint: #9b9aa8;
+  --accent: #dd6b20;
+  --accent-ink: #c05a1c;
+  --branch-blue: #3d63c9;
+  --branch-violet: #8c5ce0;
+  --branch-green: #4f9a3f;
+  --branch-rose: #d1436a;
+  --branch-gold: #a6740a;
+  --branch-cyan: #1b8fae;
+  --branch-teal: #1f9483;
+  --success: #3f8f4a;
+  --danger: #c73d63;
+}
+
+:root.dark {
+  --background: #14151f;
+  --foreground: #d8dcf0;
+  --surface: #1b1d2e;
+  --surface-sunken: #0f1019;
+  --border: #2a2c40;
+  --muted: #8a8ec2;
+  --muted-faint: #5c6088;
+  --accent: #ff9e64;
+  --accent-ink: #ff9e64;
+  --branch-blue: #7aa2f7;
+  --branch-violet: #bb9af7;
+  --branch-green: #9ece6a;
+  --branch-rose: #f7768e;
+  --branch-gold: #e0af68;
+  --branch-cyan: #7dcfff;
+  --branch-teal: #73daca;
+  --success: #9ece6a;
+  --danger: #f7768e;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-muted-faint: var(--muted-faint);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-branch-blue: var(--branch-blue);
+  --color-branch-violet: var(--branch-violet);
+  --color-branch-green: var(--branch-green);
+  --color-branch-rose: var(--branch-rose);
+  --color-branch-gold: var(--branch-gold);
+  --color-branch-cyan: var(--branch-cyan);
+  --color-branch-teal: var(--branch-teal);
+  --color-success: var(--success);
+  --color-danger: var(--danger);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --shadow-card: 0 1px 2px rgba(28,28,34,0.04), 0 8px 24px -12px rgba(28,28,34,0.10);
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
 }
