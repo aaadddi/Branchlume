@@ -57,3 +57,35 @@ export async function getRecentDailyBucketsByRepo(
   }
   return map;
 }
+
+export type RepoStats = { commitCount: number; branchCount: number; contributorCount: number };
+
+/** Commit/branch/contributor counts per repo, in three grouped queries regardless of how many repos are on the page. */
+export async function getRepoStatsByRepo(repoIds: string[]): Promise<Map<string, RepoStats>> {
+  const map = new Map<string, RepoStats>();
+  if (repoIds.length === 0) return map;
+  for (const id of repoIds) map.set(id, { commitCount: 0, branchCount: 0, contributorCount: 0 });
+
+  const [commitRows, branchRows, authorRows] = await Promise.all([
+    prisma.event.groupBy({
+      by: ["repoId"],
+      where: { repoId: { in: repoIds }, type: { in: ["commit", "merge"] } },
+      _count: { _all: true },
+    }),
+    prisma.branch.groupBy({
+      by: ["repoId"],
+      where: { repoId: { in: repoIds } },
+      _count: { _all: true },
+    }),
+    prisma.author.groupBy({
+      by: ["repoId"],
+      where: { repoId: { in: repoIds } },
+      _count: { _all: true },
+    }),
+  ]);
+
+  for (const r of commitRows) map.get(r.repoId)!.commitCount = r._count._all;
+  for (const r of branchRows) map.get(r.repoId)!.branchCount = r._count._all;
+  for (const r of authorRows) map.get(r.repoId)!.contributorCount = r._count._all;
+  return map;
+}

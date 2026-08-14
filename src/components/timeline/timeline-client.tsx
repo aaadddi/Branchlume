@@ -173,7 +173,8 @@ export function TimelineClient({
   commitCount: number;
   branchCount: number;
   contributorCount: number;
-  resyncAction: () => Promise<void>;
+  /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
+  resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
   branches: BranchSpineDTO[];
   releases: ReleaseDTO[];
@@ -631,15 +632,19 @@ export function TimelineClient({
           </button>
           {menuOpen && (
             <div className="absolute right-0 top-[calc(100%+8px)] z-20 w-64 rounded-xl border border-border bg-surface p-3 shadow-card">
-              <form action={resyncAction}>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-surface-sunken"
-                >
-                  &#8635; Re-sync repo
-                </button>
-              </form>
-              <div className="my-2 border-t border-border" />
+              {resyncAction && (
+                <>
+                  <form action={resyncAction}>
+                    <button
+                      type="submit"
+                      className="w-full rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-surface-sunken"
+                    >
+                      &#8635; Re-sync repo
+                    </button>
+                  </form>
+                  <div className="my-2 border-t border-border" />
+                </>
+              )}
               <label className="mb-1 block text-[10px] uppercase tracking-wide text-muted">
                 Search branches
               </label>

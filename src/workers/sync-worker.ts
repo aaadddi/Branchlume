@@ -31,7 +31,11 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
   // regardless of how many pages/runs it took to get there.
   const previousSyncedAt = repo.lastSyncedAt;
 
-  const token = await resolveSyncToken(repo.isPrivate, job.data.syncAsUserId);
+  // Fetched fresh on every job run (including resumed ones) rather than
+  // once — cheap and correct either way, since @octokit/auth-app caches
+  // installation tokens in-process for their real ~59min lifetime, so this
+  // only ever hits the network when the previous one has actually expired.
+  const token = await resolveSyncToken(repo, job.data.syncAsUserId);
   const octokit = getOctokit(token);
   const isInitialSync = previousSyncedAt === null;
   const sinceIso = isInitialSync ? null : previousSyncedAt.toISOString();

@@ -1,5 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { repoSyncQueue, REPO_SYNC_QUEUE } from "@/lib/queue";
+import { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
+
+export { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
 
 export type RepoStatus = "synced" | "syncing" | "pending";
 
@@ -86,13 +89,40 @@ export async function triggerManualSync(
   return { ok: true };
 }
 
-export async function addRepoForUser(userId: string, owner: string, name: string, isPrivate: boolean) {
+export async function addRepoForUser(
+  userId: string,
+  owner: string,
+  name: string,
+  isPrivate: boolean,
+  installationId?: string
+): Promise<SyncActionResult> {
   let repo = await prisma.repo.findUnique({ where: { owner_name: { owner, name } } });
-  let isNew = false;
 
+  const alreadyHasAccess = repo
+    ? await prisma.repoAccess.findUnique({ where: { userId_repoId: { userId, repoId: repo.id } } })
+    : null;
+
+  // The cap only gates *new* additions — re-adding a repo this user already
+  // has (or the worker resuming an in-progress sync) never counts against
+  // it, and an account that was already over the limit before it existed
+  // keeps what it has.
+  if (!alreadyHasAccess) {
+    const syncedCount = await prisma.repoAccess.count({ where: { userId } });
+    if (syncedCount >= FREE_TIER_REPO_LIMIT) {
+      return { ok: false, error: "limit_reached" };
+    }
+  }
+
+  let isNew = false;
   if (!repo) {
-    repo = await prisma.repo.create({ data: { owner, name, isPrivate } });
+    repo = await prisma.repo.create({ data: { owner, name, isPrivate, installationId } });
     isNew = true;
+  } else if (installationId && repo.installationId !== installationId) {
+    // Backfill even onto an existing repo — e.g. it was first added as
+    // public via OAuth, and this user is now adding it through an
+    // installation that also covers it. Keeps sync on the more capable,
+    // correctly-scoped token going forward.
+    repo = await prisma.repo.update({ where: { id: repo.id }, data: { installationId } });
   }
 
   await prisma.repoAccess.upsert({
@@ -105,5 +135,5 @@ export async function addRepoForUser(userId: string, owner: string, name: string
     await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: userId });
   }
 
-  return { repo, isNew };
+  return { ok: true, repoId: repo.id, isNew };
 }

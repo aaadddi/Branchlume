@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
@@ -38,12 +37,10 @@ export function RepoSyncStatus({ repoId, initialStatus }: { repoId: string; init
     };
   }, [repoId, initialStatus, router]);
 
+  // Not a <Link> — the parent RepoCard already wraps the whole card in an
+  // <a> once status is "synced", and nesting anchors is invalid HTML.
   if (status === "synced") {
-    return (
-      <Link href={`/repos/${repoId}`} className="text-xs font-medium text-accent-ink dark:text-accent">
-        View &rarr;
-      </Link>
-    );
+    return <span className="text-xs font-medium text-accent-ink dark:text-accent">View &rarr;</span>;
   }
 
   return <StatusPill status={status} />;

@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
+const THEME_COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 year — read server-side by layout.tsx
+
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -17,7 +19,7 @@ function getServerSnapshot() {
 
 export function setTheme(dark: boolean) {
   document.documentElement.classList.toggle("dark", dark);
-  localStorage.setItem("theme", dark ? "dark" : "light");
+  document.cookie = `theme=${dark ? "dark" : "light"}; path=/; max-age=${THEME_COOKIE_MAX_AGE}; samesite=lax`;
   listeners.forEach((l) => l());
 }
 

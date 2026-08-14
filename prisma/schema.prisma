@@ -13,6 +13,11 @@ model Repo {
   owner             String
   name              String
   isPrivate         Boolean  @default(false) @map("is_private")
+  // Set when this repo was added via a GitHub App installation (required for
+  // any private repo) — resolveSyncToken() prefers exchanging this for an
+  // installation token over a per-user OAuth token. Nulled by the webhook
+  // handler if the installation is removed/suspended, so sync falls back
+  // instead of failing forever against a dead installation.
   installationId    String?  @map("installation_id")
   lastSyncedCursor  String?  @map("last_synced_cursor")
   lastSyncedAt      DateTime? @map("last_synced_at")
@@ -138,8 +143,9 @@ model Branch {
 // --- Auth.js (NextAuth v5) adapter models ---
 // GitHub OAuth login only; access tokens live in Account.access_token,
 // encrypted at rest via Postgres column encryption / pgcrypto in production.
-// GitHub App installation tokens (private repo access) are separate and
-// tracked per-repo via repos.installation_id, not here.
+// GitHub App installation tokens (private repo access) are a separate token
+// system — see GithubAppInstallation / GithubAppUserAuth below, and
+// repos.installation_id.
 
 model User {
   id            String    @id @default(uuid())
@@ -148,11 +154,56 @@ model User {
   emailVerified DateTime? @map("email_verified")
   image         String?
 
-  accounts   Account[]
-  sessions   Session[]
-  repoAccess RepoAccess[]
+  accounts      Account[]
+  sessions      Session[]
+  repoAccess    RepoAccess[]
+  githubAppAuth GithubAppUserAuth?
 
   @@map("users")
+}
+
+// --- GitHub App (private repo installs) ---
+// Deliberately separate from Account/NextAuth: this is a different OAuth
+// client (GITHUB_APP_CLIENT_ID/SECRET, not AUTH_GITHUB_ID/SECRET), a
+// different token lifetime/refresh model (short-lived user token + long-lived
+// refresh token vs. Account's adapter-managed login token), and exactly one
+// row per user rather than one-per-linked-identity — conflating it with
+// Account risked the NextAuth adapter's linkAccount semantics touching it.
+
+// One row per known installation of the app (personal or org), populated
+// from the setup callback and kept in sync via webhooks. Not owned by a
+// single User — an org installation can be shared by many.
+model GithubAppInstallation {
+  id             String    @id @default(uuid())
+  installationId String    @unique @map("installation_id")
+  accountLogin   String    @map("account_login")
+  // "User" | "Organization" — GitHub's own account_type value, stored as-is
+  // rather than an enum since it's just descriptive, never branched on.
+  accountType    String    @map("account_type")
+  suspendedAt    DateTime? @map("suspended_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@map("github_app_installations")
+}
+
+// The signed-in user's own "user-to-server" OAuth token for the GitHub App,
+// obtained via the OAuth-during-installation flow. This is what lets us call
+// GET /user/installations on their behalf — the correct way to resolve org
+// membership, rather than tracking it ourselves.
+model GithubAppUserAuth {
+  userId                String   @id @map("user_id")
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String   @map("access_token")
+  refreshToken          String   @map("refresh_token")
+  expiresAt             DateTime @map("expires_at")
+  // Tracked separately from expiresAt so a dead refresh token (~6mo lifetime)
+  // is distinguishable from "just needs a refresh" — the former means the
+  // user has to reconnect, the latter is a transparent background refresh.
+  refreshTokenExpiresAt DateTime @map("refresh_token_expires_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("github_app_user_auth")
 }
 
 model Account {

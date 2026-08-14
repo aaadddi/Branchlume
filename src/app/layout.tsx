@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { Geist, Geist_Mono } from "next/font/google";
-import Script from "next/script";
-import { Navbar } from "@/components/navbar";
-import { Footer } from "@/components/footer";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -20,32 +18,25 @@ export const metadata: Metadata = {
   description: "Browse any public GitHub repo's commit and branch history as a zoomable timeline.",
 };
 
-const THEME_INIT_SCRIPT = `
-(function () {
-  try {
-    var stored = localStorage.getItem("theme");
-    var dark = stored ? stored === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.classList.toggle("dark", dark);
-  } catch (e) {}
-})();
-`;
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  // Theme is read from a cookie server-side (set by lib/theme.ts's
+  // setTheme) instead of a pre-hydration client script, so the "dark" class
+  // is correct on the very first server-rendered response — no flash, no
+  // client/server divergence, no hydration-warning suppression needed. No
+  // cookie yet (first-ever visit, or an explicit "light" pick) means no
+  // class, i.e. light — this app's default theme (see globals.css).
+  const theme = (await cookies()).get("theme")?.value;
+  const themeClass = theme === "dark" ? "dark" : "";
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-      // The theme-init script below adds/removes "dark" on this element
-      // before React hydrates, which is an intentional client/server
-      // divergence — suppress the warning React would otherwise log for it.
-      suppressHydrationWarning
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased ${themeClass}`}
     >
-      <body className="min-h-full flex flex-col bg-background text-foreground">
-        <Script id="theme-init" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <Navbar />
-        <main className="flex flex-1 flex-col">{children}</main>
-        <Footer />
-      </body>
+      {/* No Navbar/Footer here — the (marketing) and (app) route groups each
+          provide their own shell (top navbar+footer vs. sidebar), since the
+          two look nothing alike. See their respective layout.tsx files. */}
+      <body className="min-h-full bg-background text-foreground">{children}</body>
     </html>
   );
 }

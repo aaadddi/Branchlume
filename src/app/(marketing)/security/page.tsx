@@ -83,7 +83,10 @@ const SECTIONS: Section[] = [
 
 export default function SecurityPage() {
   return (
-    <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6 sm:py-14 md:px-8 lg:max-w-3xl">
+    // w-full: this is a flex item of <main> (layout.tsx) — without it,
+    // mx-auto's auto-margins make it shrink-to-fit its own content instead
+    // of stretching, so the max-w cap wouldn't reliably apply.
+    <div className="mx-auto w-full max-w-2xl px-4 py-12 sm:px-6 sm:py-14 md:px-8 lg:max-w-3xl">
       <p className="font-mono text-xs font-semibold uppercase tracking-widest text-accent-ink dark:text-accent">
         Security &amp; data
       </p>

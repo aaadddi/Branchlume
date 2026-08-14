@@ -16,8 +16,13 @@ function daysAgo(days: number): Date {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 }
 
-async function resync(repoId: string, syncAsUserId: string | undefined) {
+async function resync(repoId: string, syncAsUserId: string) {
   "use server";
+  // Re-checked at call time, not just gated by hiding the button — a bound
+  // server action is still directly callable, so the session check has to
+  // live here. Also guards against a stale binding outliving a sign-out.
+  const session = await auth();
+  if (!session?.user || session.user.id !== syncAsUserId) return;
   // Silent no-op if the cooldown blocks it — matches this codebase's
   // existing server-action convention (e.g. dashboard's submitRepo) of not
   // wiring a toast/banner for every possible rejection.
@@ -113,7 +118,7 @@ export default async function RepoTimeline({
         contributorCount={contributorCount}
         commitTrend={commitTrend}
         contributorTrend={contributorTrend}
-        resyncAction={resync.bind(null, repo.id, userId ?? undefined)}
+        resyncAction={userId ? resync.bind(null, repo.id, userId) : undefined}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),
           commitCount: b.commitCount,

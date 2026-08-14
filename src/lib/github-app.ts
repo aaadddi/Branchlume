@@ -1,0 +1,147 @@
+import { App, Octokit } from "octokit";
+// Relative + explicit .ts extension, not the @/ alias — this file is a
+// dependency of resolveSyncToken (user-github.ts), which the standalone
+// worker script imports under plain `node`, not Next's bundler. Node's
+// native TS execution strips types but doesn't resolve tsconfig `paths`,
+// so an @/ import here would resolve fine in Next.js and fail at runtime
+// in the worker. See README's "Notes / known trade-offs". Webhook dispatch
+// (lib/github-webhooks.ts) needs lib/repos.ts, which is NOT worker-safe
+// (it's Next-only, uses @/ aliases) — kept out of this file on purpose so
+// the worker's import graph never reaches it.
+import { prisma } from "./prisma.ts";
+
+function createGithubApp() {
+  return new App({
+    appId: process.env.GITHUB_APP_ID ?? "",
+    // .env stores the PEM with literal "\n" (multiline values don't survive
+    // most .env loaders/shells cleanly) — unescape back to real newlines.
+    privateKey: (process.env.GITHUB_APP_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+    webhooks: { secret: process.env.GITHUB_APP_WEBHOOK_SECRET ?? "" },
+    oauth: {
+      clientId: process.env.GITHUB_APP_CLIENT_ID ?? "",
+      clientSecret: process.env.GITHUB_APP_CLIENT_SECRET ?? "",
+    },
+  });
+}
+
+/** Whether a GitHub App has actually been set up (see .env.sample) — false in any environment that's only using the OAuth login App for public repos. */
+export function isGithubAppConfigured(): boolean {
+  return Boolean(process.env.GITHUB_APP_ID);
+}
+
+// Same globalThis-cache-across-HMR-reloads pattern as lib/prisma.ts,
+// lib/redis.ts, lib/queue.ts. Doubles as the installation-access-token
+// cache's lifetime — @octokit/auth-app caches those in-process for 59
+// minutes, so keeping one App instance alive across requests/dev-reloads
+// meaningfully cuts down on redundant token exchanges.
+//
+// Built lazily (not at module scope) because `new App()` throws synchronously
+// when GITHUB_APP_ID is unset — and this module is imported by user-github.ts,
+// which the public-repo-only OAuth path (no GitHub App required) also needs.
+// Eagerly constructing it here used to take down every route that imports
+// user-github.ts whenever the GitHub App wasn't configured.
+const globalForGithubApp = globalThis as unknown as { githubApp: App | undefined };
+export function getGithubApp(): App {
+  const app = globalForGithubApp.githubApp ?? createGithubApp();
+  if (process.env.NODE_ENV !== "production") globalForGithubApp.githubApp = app;
+  return app;
+}
+
+/** A bearer token scoped to exactly this installation's granted repos — plugs straight into the existing getOctokit(token) in lib/github-sync.ts. */
+export async function getInstallationToken(installationId: string): Promise<string> {
+  const auth = (await getGithubApp().octokit.auth({
+    type: "installation",
+    installationId: Number(installationId),
+  })) as { token: string };
+  return auth.token;
+}
+
+type UserOAuthTokens = {
+  token: string;
+  refreshToken: string;
+  expiresAt: string;
+  refreshTokenExpiresAt: string;
+};
+
+/** Exchanges the one-time `code` from the installation callback for the signed-in user's GitHub App user-to-server token. */
+export async function exchangeOAuthCode(code: string): Promise<UserOAuthTokens> {
+  const { authentication } = await getGithubApp().oauth.createToken({ code });
+  return authentication as unknown as UserOAuthTokens;
+}
+
+/** Access tokens last ~8h; call this once expiresAt has passed. Throws if the refresh token itself has also expired (~6mo) — caller should treat that as "user needs to reconnect." */
+export async function refreshUserOAuthToken(refreshToken: string): Promise<UserOAuthTokens> {
+  const { authentication } = await getGithubApp().oauth.refreshToken({ refreshToken });
+  return authentication as unknown as UserOAuthTokens;
+}
+
+/** Every installation (personal or org) this specific user can see — the correct source of truth for org membership, straight from GitHub rather than tracked ourselves. */
+export async function listUserInstallations(userAccessToken: string) {
+  const octokit = new Octokit({ auth: userAccessToken });
+  const { data } = await octokit.rest.apps.listInstallationsForAuthenticatedUser({ per_page: 100 });
+  return data.installations;
+}
+
+/** Every repo a specific installation was granted access to, that this user can also see. */
+export async function listInstallationRepos(userAccessToken: string, installationId: string) {
+  const octokit = new Octokit({ auth: userAccessToken });
+  // The paginate plugin already unwraps this endpoint's `{repositories: [...]}`
+  // envelope, so each page's response.data is the flat repo array directly.
+  type InstallationRepo = Awaited<ReturnType<typeof octokit.rest.apps.listInstallationReposForAuthenticatedUser>>["data"]["repositories"][number];
+  const repos: InstallationRepo[] = [];
+  for await (const response of octokit.paginate.iterator(octokit.rest.apps.listInstallationReposForAuthenticatedUser, {
+    installation_id: Number(installationId),
+    per_page: 100,
+  })) {
+    repos.push(...response.data);
+  }
+  return repos;
+}
+
+/** The public "install this app" URL — fetched once (via GET /app) and cached for the process lifetime by the SDK itself. */
+export async function getInstallationUrl(): Promise<string> {
+  return getGithubApp().getInstallationUrl();
+}
+
+/** App-level (JWT) lookup of an installation's own details — the setup callback only gets an installation_id, not the account info that comes with it. */
+export async function getInstallation(installationId: string) {
+  const { data } = await getGithubApp().octokit.request("GET /app/installations/{installation_id}", {
+    installation_id: Number(installationId),
+  });
+  return data;
+}
+
+/** Shared by the installation-callback route and the `installation` webhook — both learn about installations the same way. */
+export async function upsertInstallationRecord(installation: {
+  id: number;
+  // GitHub's own type is a union that also includes an Enterprise-account
+  // shape (no login/type) — accept anything and check for the fields we
+  // actually need rather than fighting that union.
+  account?: unknown;
+}) {
+  const account = installation.account as { login?: string; type?: string } | null | undefined;
+  if (!account?.login) return; // no per-repo account (e.g. an Enterprise-level install) — nothing to record
+  const installationId = String(installation.id);
+  await prisma.githubAppInstallation.upsert({
+    where: { installationId },
+    create: {
+      installationId,
+      accountLogin: account.login,
+      accountType: account.type ?? "User",
+    },
+    update: {
+      accountLogin: account.login,
+      accountType: account.type ?? "User",
+      suspendedAt: null,
+    },
+  });
+}
+
+/** installationId no longer resolves to a usable token — fall back instead of failing every sync forever. Exported for lib/github-webhooks.ts's uninstall/suspend/repo-removal handlers. */
+export async function releaseInstallation(installationId: string) {
+  await prisma.repo.updateMany({ where: { installationId }, data: { installationId: null } });
+}
+
+export async function releaseRepo(owner: string, name: string) {
+  await prisma.repo.updateMany({ where: { owner, name }, data: { installationId: null } });
+}
