@@ -1,5 +1,5 @@
 import { Queue } from "bullmq";
-import { createRedisConnection } from "./redis.ts";
+import { createRedisConnection, redis } from "./redis.ts";
 
 export type RepoSyncJobData = {
   repoId: string;
@@ -41,6 +41,78 @@ if (process.env.NODE_ENV !== "production")
  * already unique; no prefix needed. */
 export function repoSyncJobId(repoId: string): string {
   return repoId;
+}
+
+// How long a sync is allowed to hold its lock before we assume whatever
+// acquired it died without releasing (process crash, OOM kill) and let a new
+// sync through anyway. This is a dead-man's-switch, not the normal release
+// path — see releaseRepoSyncLock — so it's set generously above any realistic
+// sync duration rather than tuned tight.
+const SYNC_LOCK_TTL_SEC = 30 * 60;
+
+function syncLockKey(repoId: string): string {
+  return `repo-sync-lock:${repoId}`;
+}
+
+/**
+ * Guards "only one sync in flight per repo" across however many BullMQ jobs
+ * that sync actually takes. A large repo's paginated sync hands off to a
+ * fresh continuation job per MAX_PAGES_PER_RUN chunk (see sync-worker.ts) —
+ * BullMQ's own jobId dedup can't express "these N jobs are one logical sync,"
+ * since the continuation deliberately uses a different id than the job that
+ * spawned it (reusing the same id would just no-op against the still-active
+ * parent). This lock is released only when the whole chain finishes or
+ * exhausts its retries — see createSyncWorker's completed/failed handlers.
+ */
+export async function acquireRepoSyncLock(repoId: string): Promise<boolean> {
+  const result = await redis.set(syncLockKey(repoId), "1", "EX", SYNC_LOCK_TTL_SEC, "NX");
+  return result === "OK";
+}
+
+export async function releaseRepoSyncLock(repoId: string): Promise<void> {
+  await redis.del(syncLockKey(repoId));
+}
+
+/**
+ * The one place that should ever enqueue a *new* repo-sync request (manual
+ * sync, add-repo, the scan poller). A continuation job within an
+ * already-running sync goes straight through `repoSyncQueue.add` instead
+ * (see sync-worker.ts) — it's a continuation of the same locked sync, not a
+ * new one, so it must not fight this function for the lock.
+ *
+ * Two failure modes this guards against:
+ * 1. BullMQ's jobId dedup only means "reuse this job if it exists" — a
+ *    completed/failed job is kept around (removeOnComplete/removeOnFail just
+ *    cap history length, they don't clear it immediately), so without
+ *    checking state first, one past failure would permanently wedge every
+ *    future resync for that repo behind the same dead job.
+ * 2. A multi-hop sync looks "completed" in BullMQ terms as soon as its first
+ *    hop hands off to a continuation — jobId state alone would let a second,
+ *    fully independent sync start concurrently with that still-running
+ *    continuation, both racing to write lastSyncedCursor/lastSyncedAt. The
+ *    lock (held for the life of the whole chain, not one job) is what
+ *    actually prevents that.
+ */
+export async function enqueueRepoSync(
+  repoId: string,
+  syncAsUserId?: string
+): Promise<{ enqueued: boolean }> {
+  const jobId = repoSyncJobId(repoId);
+  const existing = await repoSyncQueue.getJob(jobId);
+  if (existing && ["completed", "failed"].includes(await existing.getState())) {
+    await existing.remove();
+  }
+
+  const acquired = await acquireRepoSyncLock(repoId);
+  if (!acquired) return { enqueued: false }; // already syncing (possibly mid-continuation) — let it run
+
+  try {
+    await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId, syncAsUserId }, { jobId });
+    return { enqueued: true };
+  } catch (err) {
+    await releaseRepoSyncLock(repoId);
+    throw err;
+  }
 }
 
 export const RESYNC_SCAN_QUEUE = "resync-scan";

@@ -12,7 +12,14 @@ export async function GET(
   const { id } = await ctx.params;
   const repo = await prisma.repo.findUnique({
     where: { id },
-    select: { id: true, isPrivate: true, lastSyncedAt: true, lastSyncedCursor: true },
+    select: {
+      id: true,
+      isPrivate: true,
+      lastSyncedAt: true,
+      lastSyncedCursor: true,
+      lastSyncFailedAt: true,
+      lastSyncError: true,
+    },
   });
   if (!repo) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
@@ -23,5 +30,6 @@ export async function GET(
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ status: repoSyncStatus(repo) });
+  const status = repoSyncStatus(repo);
+  return NextResponse.json({ status, error: status === "failed" ? repo.lastSyncError : null });
 }

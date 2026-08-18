@@ -21,6 +21,14 @@ model Repo {
   installationId    String?  @map("installation_id")
   lastSyncedCursor  String?  @map("last_synced_cursor")
   lastSyncedAt      DateTime? @map("last_synced_at")
+  // Set when a sync job terminally fails (all retries exhausted, or an
+  // UnrecoverableError like "no usable token"); cleared on the next
+  // successful sync. repoSyncStatus() compares this against lastSyncedAt to
+  // decide whether the most recent attempt was actually a failure — a repo
+  // that synced fine yesterday and failed an hour ago should read "failed",
+  // not "synced".
+  lastSyncError     String?   @map("last_sync_error")
+  lastSyncFailedAt  DateTime? @map("last_sync_failed_at")
   // Timestamp of the most recent real event (commit/merge/PR-merge) a sync
   // has ever seen — distinct from lastSyncedAt, which advances on every poll
   // regardless of whether anything new was found. Drives the resync

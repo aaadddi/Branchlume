@@ -15,13 +15,20 @@ export type NormalizedEvent = {
 const HISTORY_PAGE_SIZE = 100;
 
 /**
- * `token` lets a caller use a specific user's own GitHub OAuth token
- * (required for private repos — see resolveSyncToken in user-github.ts);
- * otherwise falls back to the shared app-level token used for public repos.
+ * `token` is whatever resolveSyncToken (user-github.ts) decided to use —
+ * an installation token, a specific user's OAuth token, the shared
+ * GITHUB_SYNC_TOKEN for a public repo with neither, or `undefined` for a
+ * private repo it explicitly declined to guess a token for. That last case
+ * used to silently fall back to GITHUB_SYNC_TOKEN here, which defeated
+ * resolveSyncToken's decision and sent every such call to GitHub with a
+ * token that's guaranteed to fail against a private repo — so this makes
+ * an unauthenticated request instead (public repos work, private repos get
+ * a clean 404 from GitHub) rather than pretending resolveSyncToken said
+ * something it didn't. Callers that can't tolerate `undefined` here should
+ * check for it themselves before calling (see sync-worker.ts).
  */
 export function getOctokit(token?: string): Octokit {
-  const auth = token ?? process.env.GITHUB_SYNC_TOKEN;
-  return new Octokit(auth ? { auth } : {});
+  return new Octokit(token ? { auth: token } : {});
 }
 
 type CommitHistoryPage = {

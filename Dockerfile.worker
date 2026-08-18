@@ -1,0 +1,55 @@
+# Standalone image for scripts/worker.ts — the BullMQ sync worker, kept
+# separate from the Next.js app's own image/deploy. It's already a distinct
+# process architecturally (no HTTP server, its own long-running queue loop),
+# so a web deploy shouldn't be able to kill an in-flight sync job, and the
+# worker shouldn't need a web deploy to pick up a queue-only fix.
+#
+# Build:  docker build -f Dockerfile.worker -t branchlume-worker .
+# Run:    docker run --env-file .env branchlume-worker
+#
+# Node 26 specifically (not just "latest LTS") because this project runs
+# scripts/worker.ts directly as TypeScript via Node's native type-stripping,
+# unflagged — that only works unflagged from Node 23.6+, and 26 is what's
+# confirmed working in dev (`node --env-file=.env scripts/worker.ts`, no
+# --experimental-strip-types, no ts-node, no build step).
+
+FROM node:26-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+# Full install, not --omit=dev: `prisma generate` below needs the `prisma`
+# CLI, which package.json lists as a runtime dependency already, but keeping
+# this an unfiltered `npm ci` avoids the image silently breaking if that
+# ever moves to devDependencies.
+RUN npm ci
+
+FROM node:26-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+COPY scripts ./scripts
+# Only the two directories the worker's import graph actually reaches
+# (see sync-worker.ts / resync-scan-worker.ts) — deliberately not the rest
+# of src/ (app/, components/, the Next.js side), which this image never
+# runs.
+COPY src/lib ./src/lib
+COPY src/workers ./src/workers
+
+# Generates src/generated/prisma locally in the image — that directory is
+# gitignored (schema.prisma's generator `output` is machine/version
+# specific), so it can't just be copied in from the build context.
+RUN npx prisma generate
+
+# Official Node images ship a non-root `node` user (uid 1000) — no reason to
+# run a queue worker as root.
+USER node
+
+# No process manager/tini here: exactly one long-running process, no child
+# processes for it to reap, and scripts/worker.ts already handles SIGTERM
+# directly (see its SIGINT/SIGTERM handler) — Node itself is fine on PID 1
+# for that case. `.env` is intentionally never copied into the image; real
+# deploys inject env vars (secrets manager, `docker run --env-file`, etc.)
+# rather than baking them into a layer.
+CMD ["node", "scripts/worker.ts"]

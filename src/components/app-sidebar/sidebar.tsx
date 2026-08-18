@@ -12,6 +12,7 @@ const STATUS_DOT: Record<SyncedRepo["status"], string> = {
   synced: "var(--success)",
   syncing: "var(--info)",
   pending: "var(--muted-faint)",
+  failed: "var(--danger)",
 };
 
 const COLLAPSE_COOKIE = "sidebar-collapsed";
@@ -122,7 +123,11 @@ export function AppSidebar({
               <NavLink
                 key={r.repoId}
                 href={`/repos/${r.repoId}`}
-                title={collapsed ? `${r.owner}/${r.name}` : undefined}
+                title={
+                  collapsed
+                    ? `${r.owner}/${r.name}${r.status === "failed" && r.lastSyncError ? ` — sync failed: ${r.lastSyncError}` : ""}`
+                    : undefined
+                }
                 className={`flex items-center gap-2.5 rounded-lg py-1.5 text-sm text-muted hover:bg-surface-sunken hover:text-foreground ${collapsed ? "justify-center px-0" : "px-2.5"}`}
                 activeClassName="!bg-surface-sunken !text-foreground"
               >
@@ -146,6 +151,7 @@ export function AppSidebar({
                       {r.owner}/{r.name}
                     </span>
                     <span
+                      title={r.status === "failed" ? (r.lastSyncError ?? "Sync failed") : undefined}
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${r.status === "syncing" ? "animate-pulse" : ""}`}
                       style={{ backgroundColor: STATUS_DOT[r.status] }}
                     />

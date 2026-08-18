@@ -1,10 +1,10 @@
 import { prisma } from "@/lib/prisma";
-import { repoSyncQueue, REPO_SYNC_QUEUE, repoSyncJobId } from "@/lib/queue";
+import { enqueueRepoSync } from "@/lib/queue";
 import { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
 
 export { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
 
-export type RepoStatus = "synced" | "syncing" | "pending";
+export type RepoStatus = "synced" | "syncing" | "pending" | "failed";
 
 export type SyncedRepo = {
   repoId: string;
@@ -12,10 +12,25 @@ export type SyncedRepo = {
   name: string;
   isPrivate: boolean;
   status: RepoStatus;
+  lastSyncError: string | null;
 };
 
-/** Shared with the dashboard's status-poll route so both read the same rule for what counts as "synced". */
-export function repoSyncStatus(repo: { lastSyncedAt: Date | null; lastSyncedCursor: string | null }): RepoStatus {
+/**
+ * Shared with the dashboard's status-poll route so both read the same rule
+ * for what counts as "synced". A failure is only the *current* state if
+ * it's more recent than the last success — a repo that synced fine
+ * yesterday and just failed a routine resync should read "failed", but one
+ * that failed once and then synced fine since should read "synced", not
+ * carry the old failure forever.
+ */
+export function repoSyncStatus(repo: {
+  lastSyncedAt: Date | null;
+  lastSyncedCursor: string | null;
+  lastSyncFailedAt: Date | null;
+}): RepoStatus {
+  if (repo.lastSyncFailedAt && (!repo.lastSyncedAt || repo.lastSyncFailedAt > repo.lastSyncedAt)) {
+    return "failed";
+  }
   return repo.lastSyncedAt ? "synced" : repo.lastSyncedCursor ? "syncing" : "pending";
 }
 
@@ -24,7 +39,18 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
   const access = await prisma.repoAccess.findMany({
     where: { userId },
     select: {
-      repo: { select: { id: true, owner: true, name: true, isPrivate: true, lastSyncedAt: true, lastSyncedCursor: true } },
+      repo: {
+        select: {
+          id: true,
+          owner: true,
+          name: true,
+          isPrivate: true,
+          lastSyncedAt: true,
+          lastSyncedCursor: true,
+          lastSyncFailedAt: true,
+          lastSyncError: true,
+        },
+      },
     },
     orderBy: { addedAt: "desc" },
   });
@@ -35,6 +61,7 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
     name: repo.name,
     isPrivate: repo.isPrivate,
     status: repoSyncStatus(repo),
+    lastSyncError: repoSyncStatus(repo) === "failed" ? repo.lastSyncError : null,
   }));
 }
 
@@ -53,7 +80,7 @@ export async function addRepo(owner: string, name: string) {
     create: { owner, name },
     update: {},
   });
-  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id }, { jobId: repoSyncJobId(repo.id) });
+  await enqueueRepoSync(repo.id);
   return repo;
 }
 
@@ -85,7 +112,7 @@ export async function triggerManualSync(
     return { ok: false, error: "synced too recently, try again shortly" };
   }
 
-  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId, syncAsUserId }, { jobId: repoSyncJobId(repoId) });
+  await enqueueRepoSync(repoId, syncAsUserId);
   return { ok: true };
 }
 
@@ -132,7 +159,7 @@ export async function addRepoForUser(
   });
 
   if (isNew) {
-    await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: userId }, { jobId: repoSyncJobId(repo.id) });
+    await enqueueRepoSync(repo.id, userId);
   }
 
   return { ok: true, repoId: repo.id, isNew };
