@@ -86,6 +86,14 @@ const WIDTH = 1400;
 const PAD_X = 60;
 const DEBOUNCE_MS = 250;
 const DEFAULT_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+// A minimum window width so a single near-instant branch doesn't collapse
+// the default view to something absurdly narrow — but nowhere near a full
+// day: that's what made an earlier version of this padding logic
+// reintroduce the same dead-space problem it was meant to fix (a 1-day
+// floor swamping a 49-minute-wide activity cluster). A couple of hours is
+// plenty of room for the arcs' own rendered footprint (MIN_ARC_HALF_WIDTH)
+// to breathe without the cluster shrinking to a sliver of the window again.
+const MIN_DEFAULT_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 // Branch visibility (frontend_spec.md §4 "Branch visibility logic").
 const DEFAULT_VIEW_MAX_BRANCHES = 8;
@@ -230,25 +238,31 @@ export function TimelineClient({
     return { start, end };
   }, [branches, nowMs]);
 
-  const defaultStart = useMemo(() => {
-    if (branchActivityRange) {
-      // Pad by a third of the activity span (minimum a day) so the cluster
-      // doesn't butt right up against the chart's edges.
-      const span = Math.max(branchActivityRange.end - branchActivityRange.start, DAY_MS);
-      const pad = Math.max(span / 3, DAY_MS);
-      return new Date(Math.max(fullStart.getTime(), branchActivityRange.start - pad));
+  const [defaultStart, defaultEnd] = useMemo((): [Date, Date] => {
+    if (!branchActivityRange) {
+      return [
+        new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS)),
+        fullEnd,
+      ];
     }
-    return new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS));
+    const span = branchActivityRange.end - branchActivityRange.start;
+    // Pad each side by half the activity span, so the cluster occupies
+    // roughly the middle half of the window — proportional to how spread
+    // out the activity actually is, not a fixed amount that's wildly wrong
+    // for anything shorter (or longer) than a day.
+    const pad = span / 2;
+    let start = branchActivityRange.start - pad;
+    let end = branchActivityRange.end + pad;
+    if (end - start < MIN_DEFAULT_WINDOW_MS) {
+      const mid = (start + end) / 2;
+      start = mid - MIN_DEFAULT_WINDOW_MS / 2;
+      end = mid + MIN_DEFAULT_WINDOW_MS / 2;
+    }
+    return [
+      new Date(Math.max(fullStart.getTime(), start)),
+      new Date(Math.min(fullEnd.getTime(), end)),
+    ];
   }, [branchActivityRange, fullStart, fullEnd]);
-
-  const defaultEnd = useMemo(() => {
-    if (branchActivityRange) {
-      const span = Math.max(branchActivityRange.end - branchActivityRange.start, DAY_MS);
-      const pad = Math.max(span / 3, DAY_MS);
-      return new Date(Math.min(fullEnd.getTime(), branchActivityRange.end + pad));
-    }
-    return fullEnd;
-  }, [branchActivityRange, fullEnd]);
 
   const [range, setRange] = useState<[Date, Date]>(() => [defaultStart, defaultEnd]);
   const [history, setHistory] = useState<Array<[Date, Date]>>([]);
