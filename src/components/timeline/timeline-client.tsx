@@ -433,7 +433,8 @@ export function TimelineClient({
       const amplitude = amplitudeForTier(tier);
       const mainY = CHART_MAIN_Y;
       const yPlateau = mainY + dir * amplitude;
-      const path = branchArcPath(xStart, xEnd, mainY, yPlateau);
+      const isOpen = !b.mergedAt;
+      const path = branchArcPath(xStart, xEnd, mainY, yPlateau, 36, isOpen);
       const rise = Math.min(36, Math.max(10, (xEnd - xStart) / 3));
       const plateauStart = xStart + rise;
       const plateauEnd = Math.max(plateauStart, xEnd - rise);
@@ -452,6 +453,7 @@ export function TimelineClient({
         textColor,
         strokeWidth: isSelected ? 3 : dimAll ? 1.5 : 2,
         path,
+        isOpen,
         xStart,
         xEnd,
         yPlateau,
@@ -805,8 +807,14 @@ export function TimelineClient({
             return (
             <g key={i} className="cursor-pointer" onClick={() => onBranchClick(l.raw)}>
               <path d={l.path} fill="none" stroke={l.color} strokeWidth={l.strokeWidth} />
-              {/* merge point marker where the branch rejoins main */}
-              <circle cx={l.xEnd} cy={MAIN_Y} r={3} fill={l.color} />
+              {l.isOpen ? (
+                // Still open — a pulsing dot at the plateau (not the main
+                // line) marks "ongoing," not a rejoin that hasn't happened.
+                <circle cx={l.xEnd} cy={l.yPlateau} r={3} fill={l.color} className="animate-pulse" />
+              ) : (
+                // merge point marker where the branch rejoins main
+                <circle cx={l.xEnd} cy={MAIN_Y} r={3} fill={l.color} />
+              )}
               <rect
                 x={pillLeft}
                 y={pillTop}

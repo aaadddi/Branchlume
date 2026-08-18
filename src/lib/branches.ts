@@ -24,13 +24,19 @@ const WEIGHTS = {
  * lifespan, unique authors, and merge recency, each capped/normalized to
  * 0..1 first. Recomputed on every sync since the recency term decays with
  * real time even for a branch whose other data hasn't changed.
+ *
+ * `mergedAt: null` means the branch is still open — its lifespan runs to
+ * *now* rather than to a merge that hasn't happened, and its recency is
+ * always maximal (an actively open branch is exactly as "current" as
+ * something gets, not decaying since some past event).
  */
 export function computeSignificanceScore(
-  b: { createdAt: Date; mergedAt: Date; commitCount: number; uniqueAuthors: number },
+  b: { createdAt: Date; mergedAt: Date | null; commitCount: number; uniqueAuthors: number },
   now: Date
 ): number {
-  const lifespanDays = (b.mergedAt.getTime() - b.createdAt.getTime()) / DAY_MS;
-  const daysSinceMerge = (now.getTime() - b.mergedAt.getTime()) / DAY_MS;
+  const lifespanEnd = b.mergedAt ?? now;
+  const lifespanDays = (lifespanEnd.getTime() - b.createdAt.getTime()) / DAY_MS;
+  const daysSinceMerge = b.mergedAt ? (now.getTime() - b.mergedAt.getTime()) / DAY_MS : 0;
 
   const commitScore = Math.min(b.commitCount / COMMIT_COUNT_CAP, 1);
   const lifespanScore = Math.min(Math.max(lifespanDays, 0) / LIFESPAN_DAYS_CAP, 1);

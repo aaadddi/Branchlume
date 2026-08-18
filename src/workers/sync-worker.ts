@@ -5,7 +5,7 @@ import { REPO_SYNC_QUEUE, repoSyncQueue, releaseRepoSyncLock, type RepoSyncJobDa
 import {
   getOctokit,
   fetchCommitHistoryPage,
-  fetchMergedPRs,
+  fetchPRBranches,
   fetchBranchRefs,
   fetchTags,
   fetchPullRequests,
@@ -116,12 +116,12 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
     return { reachedEnd: false };
   }
 
-  // Merged PRs + branch HEADs + tags + the live PR snapshot are cheap enough
-  // to refetch in full each run; the unique (repo_id, sha, type, branch)
-  // constraint makes re-inserts a no-op, and PR rows are a full upsert by
-  // (repo_id, number) below.
+  // PR-derived branch spines + branch HEADs + tags + the live PR snapshot
+  // are cheap enough to refetch in full each run; the unique
+  // (repo_id, sha, type, branch) constraint makes re-inserts a no-op, and PR
+  // rows are a full upsert by (repo_id, number) below.
   const [prResult, refEvents, tagEvents, prSnapshots, issueSnapshots] = await Promise.all([
-    fetchMergedPRs(octokit, repo.owner, repo.name),
+    fetchPRBranches(octokit, repo.owner, repo.name),
     fetchBranchRefs(octokit, repo.owner, repo.name),
     fetchTags(octokit, repo.owner, repo.name),
     fetchPullRequests(octokit, repo.owner, repo.name),
