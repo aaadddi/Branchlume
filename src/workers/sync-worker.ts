@@ -8,10 +8,15 @@ import {
   fetchMergedPRs,
   fetchBranchRefs,
   fetchTags,
+  fetchPullRequests,
+  fetchIssues,
+  type NormalizedEvent,
 } from "../lib/github-sync.ts";
 import { insertEvents } from "../lib/insert-events.ts";
 import { rollupAggregates } from "../lib/aggregates.ts";
 import { upsertBranches } from "../lib/branches.ts";
+import { upsertPullRequests } from "../lib/pull-requests.ts";
+import { upsertIssues } from "../lib/issues.ts";
 import { resolveSyncToken } from "../lib/user-github.ts";
 
 // Safety cap so one job invocation can't run forever on a huge repo;
@@ -44,6 +49,18 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
   let pagesFetched = 0;
   let reachedEnd = false;
 
+  // Tracks the newest event timestamp seen this run, across every source
+  // below (commit history, merged PRs, branch refs, tags) — only ever moves
+  // forward from whatever was already recorded. Feeds Repo.lastActivityAt,
+  // which is distinct from lastSyncedAt: the latter advances on every poll
+  // regardless of findings, the former only when something actually happened.
+  let latestActivityAt: Date | null = repo.lastActivityAt;
+  const trackActivity = (events: NormalizedEvent[]) => {
+    for (const e of events) {
+      if (!latestActivityAt || e.timestamp > latestActivityAt) latestActivityAt = e.timestamp;
+    }
+  };
+
   while (pagesFetched < MAX_PAGES_PER_RUN) {
     const page = await fetchCommitHistoryPage(octokit, repo.owner, repo.name, {
       after: afterCursor,
@@ -54,6 +71,7 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
       break;
     }
     await insertEvents(repo.id, page.events);
+    trackActivity(page.events);
 
     afterCursor = page.endCursor;
     pagesFetched++;
@@ -77,18 +95,24 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
     // as a new background job. Rollup + PRs/refs/completion are deferred
     // to whichever run finally reaches the end. Carries syncAsUserId
     // forward so a private repo's continuation runs keep using the same
-    // user's token.
+    // user's token. Deliberately no jobId here (unlike every other enqueue
+    // site, see queue.ts's repoSyncJobId) — this job is still active under
+    // that same id right now, so adding with it here would just no-op
+    // against itself and silently drop the continuation.
     await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: job.data.syncAsUserId });
     return;
   }
 
-  // Merged PRs + branch HEADs + tags are cheap enough to refetch in full each
-  // run; the unique (repo_id, sha, type, branch) constraint makes re-inserts
-  // a no-op.
-  const [prResult, refEvents, tagEvents] = await Promise.all([
+  // Merged PRs + branch HEADs + tags + the live PR snapshot are cheap enough
+  // to refetch in full each run; the unique (repo_id, sha, type, branch)
+  // constraint makes re-inserts a no-op, and PR rows are a full upsert by
+  // (repo_id, number) below.
+  const [prResult, refEvents, tagEvents, prSnapshots, issueSnapshots] = await Promise.all([
     fetchMergedPRs(octokit, repo.owner, repo.name),
     fetchBranchRefs(octokit, repo.owner, repo.name),
     fetchTags(octokit, repo.owner, repo.name),
+    fetchPullRequests(octokit, repo.owner, repo.name),
+    fetchIssues(octokit, repo.owner, repo.name),
   ]);
   const sinceMs = previousSyncedAt?.getTime() ?? 0;
   const newPrEvents = prResult.events.filter((e) => e.timestamp.getTime() > sinceMs);
@@ -96,16 +120,25 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
   await insertEvents(repo.id, newPrEvents);
   await insertEvents(repo.id, refEvents);
   await insertEvents(repo.id, tagEvents);
+  trackActivity(newPrEvents);
+  trackActivity(refEvents);
+  trackActivity(tagEvents);
   // Branch spines re-upsert in full each run (cheap, and keeps is_major
   // correct if a branch crosses the threshold on a later merge).
   await upsertBranches(repo.id, prResult.branches);
+  // Open/closed/merged PR snapshot — feeds the dashboard's "needs attention"
+  // and "open PRs" views, independent of the Event/Branch pipeline above.
+  await upsertPullRequests(repo.id, prSnapshots);
+  // Issue snapshot — Phase 4 (roadmap), its own repo-level tab, not folded
+  // into the cross-repo Tracker dashboard.
+  await upsertIssues(repo.id, issueSnapshots);
 
   const syncCompletedAt = new Date();
   await rollupAggregates(repo.id, previousSyncedAt ?? EPOCH, syncCompletedAt);
 
   await prisma.repo.update({
     where: { id: repo.id },
-    data: { lastSyncedAt: syncCompletedAt, lastSyncedCursor: null },
+    data: { lastSyncedAt: syncCompletedAt, lastSyncedCursor: null, lastActivityAt: latestActivityAt },
   });
 }
 

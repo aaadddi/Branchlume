@@ -1,20 +1,11 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { auth, signIn } from "@/auth";
+import { auth } from "@/auth";
+import { connectGitHub } from "@/lib/auth-actions";
 import { prisma } from "@/lib/prisma";
 import { BranchThumbnail } from "@/components/branch-thumbnail";
 import { getTopBranchesByRepo, getRepoStatsByRepo } from "@/lib/repo-cards";
 import { RotatingAudience } from "@/components/landing/rotating-audience";
-
-async function connectGitHub() {
-  "use server";
-  // Not straight to /dashboard — this hands off to /api/github/connect,
-  // which chains in the GitHub App install/authorize screen (if not already
-  // connected) before landing on the dashboard, so picking private repos
-  // happens as part of one continuous sign-in flow rather than a separate
-  // trip through Settings afterward.
-  await signIn("github", { redirectTo: "/api/github/connect" });
-}
 
 function formatCompact(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);

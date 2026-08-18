@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { repoSyncQueue, REPO_SYNC_QUEUE } from "@/lib/queue";
+import { repoSyncQueue, REPO_SYNC_QUEUE, repoSyncJobId } from "@/lib/queue";
 import { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
 
 export { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
@@ -53,7 +53,7 @@ export async function addRepo(owner: string, name: string) {
     create: { owner, name },
     update: {},
   });
-  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id });
+  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id }, { jobId: repoSyncJobId(repo.id) });
   return repo;
 }
 
@@ -85,7 +85,7 @@ export async function triggerManualSync(
     return { ok: false, error: "synced too recently, try again shortly" };
   }
 
-  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId, syncAsUserId });
+  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId, syncAsUserId }, { jobId: repoSyncJobId(repoId) });
   return { ok: true };
 }
 
@@ -132,7 +132,7 @@ export async function addRepoForUser(
   });
 
   if (isNew) {
-    await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: userId });
+    await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: userId }, { jobId: repoSyncJobId(repo.id) });
   }
 
   return { ok: true, repoId: repo.id, isNew };

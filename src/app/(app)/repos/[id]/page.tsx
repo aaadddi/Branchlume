@@ -1,20 +1,14 @@
 import { notFound } from "next/navigation";
-import Link from "next/link";
-import type { ReactNode } from "react";
 import { prisma } from "@/lib/prisma";
 import { triggerManualSync } from "@/lib/repos";
 import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
-import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumbnail";
-import { StatusPill, type SyncStatus } from "@/components/status-pill";
+import { RepoShell } from "@/components/repo-shell";
+import { daysAgo } from "@/lib/format";
 import type { DailyPoint } from "@/lib/trend";
 
 const STAT_TREND_DAYS = 14;
-
-function daysAgo(days: number): Date {
-  return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-}
 
 async function resync(repoId: string, syncAsUserId: string) {
   "use server";
@@ -58,15 +52,15 @@ export default async function RepoTimeline({
 
   if (!repo.lastSyncedAt || commitCount === 0 || !firstEvent || !lastEvent) {
     return (
-      <Shell repo={repo} status={status} topBranches={[]}>
+      <RepoShell repo={repo} status={status} topBranches={[]} activeTab="timeline">
         <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
           No data yet &mdash; the sync worker may still be processing this repo.
         </p>
-      </Shell>
+      </RepoShell>
     );
   }
 
-  const [branches, releases, initialBuckets, dailyBuckets] = await Promise.all([
+  const [branches, releases, initialBuckets, dailyBuckets, pullRequests] = await Promise.all([
     prisma.branch.findMany({
       where: { repoId: id },
       orderBy: { significanceScore: "desc" },
@@ -102,13 +96,37 @@ export default async function RepoTimeline({
       orderBy: { bucketStart: "asc" },
       select: { bucketStart: true, commitCount: true, uniqueAuthors: true },
     }),
+    // Every known PR for this repo, matched to branches by head ref name below —
+    // gives each lane its live CI/review state and real diff stats instead of
+    // just merged/unmerged (Branchlume roadmap Phase 2).
+    prisma.pullRequest.findMany({
+      where: { repoId: id },
+      select: {
+        number: true,
+        headRefName: true,
+        updatedAt: true,
+        checkStatus: true,
+        reviewDecision: true,
+        additions: true,
+        deletions: true,
+        changedFiles: true,
+      },
+    }),
   ]);
+
+  // If a branch name was reused (rare, but possible after delete+recreate),
+  // keep only the most recently updated PR for that ref.
+  const prByBranch = new Map<string, (typeof pullRequests)[number]>();
+  for (const pr of pullRequests) {
+    const existing = prByBranch.get(pr.headRefName);
+    if (!existing || pr.updatedAt > existing.updatedAt) prByBranch.set(pr.headRefName, pr);
+  }
 
   const commitTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.commitCount }));
   const contributorTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.uniqueAuthors }));
 
   return (
-    <Shell repo={repo} status={status} topBranches={branches.slice(0, 4)}>
+    <RepoShell repo={repo} status={status} topBranches={branches.slice(0, 4)} activeTab="timeline">
       <TimelineClient
         repoId={id}
         windowStart={firstEvent.timestamp.toISOString()}
@@ -125,60 +143,33 @@ export default async function RepoTimeline({
           mergeCount: b.mergeCount,
           uniqueAuthors: b.uniqueAuthors,
         }))}
-        branches={branches.map((b) => ({
-          name: b.name,
-          baseSha: b.baseSha,
-          baseRefName: b.baseRefName,
-          headSha: b.headSha,
-          createdAt: b.createdAt.toISOString(),
-          mergedAt: b.mergedAt ? b.mergedAt.toISOString() : null,
-          commitCount: b.commitCount,
-          uniqueAuthors: b.uniqueAuthors,
-          significanceScore: b.significanceScore,
-          colorIndex: b.colorIndex,
-        }))}
+        branches={branches.map((b) => {
+          const pr = prByBranch.get(b.name);
+          return {
+            name: b.name,
+            baseSha: b.baseSha,
+            baseRefName: b.baseRefName,
+            headSha: b.headSha,
+            createdAt: b.createdAt.toISOString(),
+            mergedAt: b.mergedAt ? b.mergedAt.toISOString() : null,
+            commitCount: b.commitCount,
+            uniqueAuthors: b.uniqueAuthors,
+            significanceScore: b.significanceScore,
+            colorIndex: b.colorIndex,
+            prNumber: pr?.number ?? null,
+            checkStatus: pr?.checkStatus ?? null,
+            reviewDecision: pr?.reviewDecision ?? null,
+            additions: pr?.additions ?? null,
+            deletions: pr?.deletions ?? null,
+            changedFiles: pr?.changedFiles ?? null,
+          };
+        })}
         releases={releases.map((r) => ({
           name: r.messageSummary ?? "release",
           sha: r.sha,
           timestamp: r.timestamp.toISOString(),
         }))}
       />
-    </Shell>
-  );
-}
-
-function Shell({
-  repo,
-  status,
-  topBranches,
-  children,
-}: {
-  repo: { id: string; owner: string; name: string };
-  status: SyncStatus;
-  topBranches: ThumbnailBranch[];
-  children: ReactNode;
-}) {
-  return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 md:px-8 2xl:max-w-[1700px]">
-        <Link href="/" className="text-sm text-muted hover:text-foreground">
-          &larr; back
-        </Link>
-
-        <div className="mt-4 flex items-center gap-3">
-          <div className="flex h-11 w-16 items-center justify-center rounded-xl border border-border bg-surface shadow-card">
-            <BranchThumbnail branches={topBranches} width={56} height={30} />
-          </div>
-          <div>
-            <div className="text-lg font-semibold">{repo.name}</div>
-            <div className="flex items-center gap-2 text-xs text-muted">
-              {repo.owner}
-              <StatusPill status={status} />
-            </div>
-          </div>
-        </div>
-      </div>
-      {children}
-    </div>
+    </RepoShell>
   );
 }

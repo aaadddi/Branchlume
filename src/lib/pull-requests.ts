@@ -1,0 +1,51 @@
+import { prisma } from "./prisma.ts";
+import type { PullRequestSnapshot } from "./github-sync.ts";
+
+/** Full-replace upsert by (repoId, number) — cheap enough to refetch and overwrite in full on every sync, same approach as upsertBranches. */
+export async function upsertPullRequests(repoId: string, prs: PullRequestSnapshot[]) {
+  for (const pr of prs) {
+    await prisma.pullRequest.upsert({
+      where: { repoId_number: { repoId, number: pr.number } },
+      create: {
+        repoId,
+        number: pr.number,
+        title: pr.title,
+        authorLogin: pr.authorLogin,
+        state: pr.state,
+        isDraft: pr.isDraft,
+        headRefName: pr.headRefName,
+        baseRefName: pr.baseRefName,
+        createdAt: pr.createdAt,
+        updatedAt: pr.updatedAt,
+        closedAt: pr.closedAt,
+        mergedAt: pr.mergedAt,
+        additions: pr.additions,
+        deletions: pr.deletions,
+        changedFiles: pr.changedFiles,
+        commentCount: pr.commentCount,
+        reviewDecision: pr.reviewDecision,
+        labels: pr.labels,
+        checkStatus: pr.checkStatus,
+      },
+      update: {
+        title: pr.title,
+        authorLogin: pr.authorLogin,
+        state: pr.state,
+        isDraft: pr.isDraft,
+        headRefName: pr.headRefName,
+        baseRefName: pr.baseRefName,
+        updatedAt: pr.updatedAt,
+        closedAt: pr.closedAt,
+        mergedAt: pr.mergedAt,
+        additions: pr.additions,
+        deletions: pr.deletions,
+        changedFiles: pr.changedFiles,
+        commentCount: pr.commentCount,
+        reviewDecision: pr.reviewDecision,
+        labels: pr.labels,
+        checkStatus: pr.checkStatus,
+        syncedAt: new Date(),
+      },
+    });
+  }
+}

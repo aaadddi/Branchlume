@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { BranchSpineDTO } from "./timeline-client";
+import { CheckBadge, ReviewBadge } from "@/components/pr-badges";
 
 type BranchCommit = {
   sha: string;
@@ -114,6 +115,11 @@ export function BranchDetailPanel({
             >
               {isMerged ? "Merged" : "Open"}
             </span>
+            {branch.prNumber && (
+              <span className="font-mono text-xs text-muted-faint">#{branch.prNumber}</span>
+            )}
+            <CheckBadge status={branch.checkStatus} />
+            <ReviewBadge decision={branch.reviewDecision} />
           </div>
           <div className="mt-2 flex flex-col gap-1 text-xs text-muted">
             <div>
@@ -121,6 +127,13 @@ export function BranchDetailPanel({
               <span className="font-mono text-foreground">{branch.baseRefName ?? "unknown"}</span>
             </div>
             <div>created {fmtDate(createdAt)}</div>
+            {branch.additions !== null && branch.deletions !== null && (
+              <div>
+                <span style={{ color: "var(--success)" }}>+{branch.additions}</span>{" "}
+                <span style={{ color: "var(--danger)" }}>-{branch.deletions}</span>
+                {branch.changedFiles !== null && ` in ${branch.changedFiles} file${branch.changedFiles === 1 ? "" : "s"}`}
+              </div>
+            )}
           </div>
         </div>
         <div className="text-right text-xs text-muted">

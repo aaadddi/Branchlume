@@ -9,6 +9,7 @@ export function NavLink({
   exact = false,
   className,
   activeClassName,
+  title,
   children,
 }: {
   href: string;
@@ -16,13 +17,14 @@ export function NavLink({
   exact?: boolean;
   className?: string;
   activeClassName: string;
+  title?: string;
   children: ReactNode;
 }) {
   const pathname = usePathname();
   const isActive = exact ? pathname === href : pathname === href || pathname?.startsWith(`${href}/`);
 
   return (
-    <Link href={href} className={`${className ?? ""} ${isActive ? activeClassName : ""}`}>
+    <Link href={href} title={title} className={`${className ?? ""} ${isActive ? activeClassName : ""}`}>
       {children}
     </Link>
   );

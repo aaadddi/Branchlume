@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getInstallationUrl, isGithubAppConfigured } from "@/lib/github-app";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 export default async function Settings() {
   const session = await auth();
@@ -17,7 +18,17 @@ export default async function Settings() {
     <div className="mx-auto w-full max-w-2xl p-6 sm:p-10">
       <h1 className="mb-6 text-lg font-semibold">Settings</h1>
 
-      <section className="rounded-2xl border border-border bg-surface p-5">
+      <section className="mb-4 rounded-xl border border-border bg-surface p-5">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold">Appearance</h2>
+            <p className="mt-1 text-sm text-muted">Switch between light and dark theme.</p>
+          </div>
+          <ThemeToggle />
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-border bg-surface p-5">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold">Private repos</h2>
@@ -34,14 +45,14 @@ export default async function Settings() {
             {connection && (
               <span
                 className="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium"
-                style={{ backgroundColor: "color-mix(in srgb, var(--success) 15%, transparent)", color: "var(--success)" }}
+                style={{ backgroundColor: "var(--success-soft)", color: "var(--success)" }}
               >
                 Connected
               </span>
             )}
             <a
               href={installUrl!}
-              className="rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background"
+              className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-ink"
             >
               {connection ? "Manage installation" : "Connect private repos"}
             </a>

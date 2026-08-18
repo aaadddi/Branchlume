@@ -21,6 +21,12 @@ model Repo {
   installationId    String?  @map("installation_id")
   lastSyncedCursor  String?  @map("last_synced_cursor")
   lastSyncedAt      DateTime? @map("last_synced_at")
+  // Timestamp of the most recent real event (commit/merge/PR-merge) a sync
+  // has ever seen — distinct from lastSyncedAt, which advances on every poll
+  // regardless of whether anything new was found. Drives the resync
+  // scheduler's activity tiering (see lib/resync-schedule.ts): a repo with
+  // recent activity gets polled far more often than one that's gone quiet.
+  lastActivityAt    DateTime? @map("last_activity_at")
   createdAt         DateTime @default(now()) @map("created_at")
   // Admin-curated only — controls homepage visibility, unrelated to
   // per-user access (RepoAccess). Toggled by hand for now.
@@ -31,6 +37,8 @@ model Repo {
   aggregates        Aggregate[]
   branches          Branch[]
   access            RepoAccess[]
+  pullRequests      PullRequest[]
+  issues            Issue[]
 
   @@unique([owner, name])
   @@map("repos")
@@ -138,6 +146,86 @@ model Branch {
   @@unique([repoId, name])
   @@index([repoId, significanceScore])
   @@map("branches")
+}
+
+enum PRState {
+  open
+  closed
+  merged
+}
+
+enum CheckStatus {
+  success
+  failure
+  pending
+}
+
+// A mutable snapshot of a pull request's current state, refreshed in full
+// on every sync — unlike Event (immutable facts), a PR's review/CI/label
+// state changes over time and we only ever need the latest view of it.
+// This is what feeds the dashboard's "needs attention" and "open PRs"
+// sections; merged PRs still also get an Event row (for the branch graph).
+model PullRequest {
+  id             String       @id @default(uuid())
+  repoId         String       @map("repo_id")
+  repo           Repo         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  number         Int
+  title          String
+  authorLogin    String?      @map("author_login")
+  state          PRState
+  isDraft        Boolean      @default(false) @map("is_draft")
+  headRefName    String       @map("head_ref_name")
+  baseRefName    String       @map("base_ref_name")
+  createdAt      DateTime     @map("created_at")
+  updatedAt      DateTime     @map("updated_at")
+  closedAt       DateTime?    @map("closed_at")
+  mergedAt       DateTime?    @map("merged_at")
+  additions      Int          @default(0)
+  deletions      Int          @default(0)
+  changedFiles   Int          @default(0) @map("changed_files")
+  commentCount   Int          @default(0) @map("comment_count")
+  // null = no review requested/submitted yet. Otherwise GitHub's own
+  // reviewDecision string: APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED.
+  reviewDecision String?      @map("review_decision")
+  labels         String[]     @default([])
+  // Combined status of the head commit's checks/required contexts — null
+  // means no checks are configured for this PR.
+  checkStatus    CheckStatus? @map("check_status")
+  syncedAt       DateTime     @default(now()) @map("synced_at")
+
+  @@unique([repoId, number])
+  @@index([repoId, state])
+  @@map("pull_requests")
+}
+
+enum IssueState {
+  open
+  closed
+}
+
+// Same mutable-snapshot approach as PullRequest, refreshed in full on every
+// sync. Phase 4 (roadmap) — optional, lower priority than the PR/branch
+// work: only pulled in if Branchlume wants a foothold in project-tracking,
+// not just Git history.
+model Issue {
+  id           String     @id @default(uuid())
+  repoId       String     @map("repo_id")
+  repo         Repo       @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  number       Int
+  title        String
+  authorLogin  String?    @map("author_login")
+  state        IssueState
+  labels       String[]   @default([])
+  assignees    String[]   @default([])
+  commentCount Int        @default(0) @map("comment_count")
+  createdAt    DateTime   @map("created_at")
+  updatedAt    DateTime   @map("updated_at")
+  closedAt     DateTime?  @map("closed_at")
+  syncedAt     DateTime   @default(now()) @map("synced_at")
+
+  @@unique([repoId, number])
+  @@index([repoId, state])
+  @@map("issues")
 }
 
 // --- Auth.js (NextAuth v5) adapter models ---

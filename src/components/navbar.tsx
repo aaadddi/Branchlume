@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { auth, signIn, signOut } from "@/auth";
+import { auth, signOut } from "@/auth";
+import { connectGitHub } from "@/lib/auth-actions";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 export async function Navbar() {
@@ -45,7 +46,7 @@ export async function Navbar() {
             </form>
           </>
         ) : (
-          <form action={async () => { "use server"; await signIn("github", { redirectTo: "/dashboard" }); }}>
+          <form action={connectGitHub}>
             <button className="rounded-full bg-foreground px-3.5 py-1.5 text-xs font-medium text-background">
               Connect GitHub
             </button>

@@ -24,6 +24,27 @@ githubApp.webhooks.on("push", async ({ payload }) => {
   await triggerManualSync(repo.id);
 });
 
+// PR/review/CI state (PullRequest.reviewDecision, checkStatus, Issue rows)
+// only changes on these — a push alone won't catch someone approving a
+// review or CI finishing with no new commits. Reuses the exact same
+// debounced full resync as `push` rather than a separate lightweight path;
+// the resync-scan poller (lib/resync-schedule.ts) is the safety net for any
+// delivery this misses. Scoped to `check_suite.completed` specifically —
+// `requested`/`in_progress` fire far more often and carry no new state
+// worth a resync.
+githubApp.webhooks.on(
+  ["pull_request", "pull_request_review", "check_suite.completed"],
+  async ({ payload }) => {
+    const owner = payload.repository.owner?.login;
+    if (!owner) return;
+    const repo = await prisma.repo.findUnique({
+      where: { owner_name: { owner, name: payload.repository.name } },
+    });
+    if (!repo?.installationId) return;
+    await triggerManualSync(repo.id);
+  }
+);
+
 githubApp.webhooks.on("installation.created", async ({ payload }) => {
   await upsertInstallationRecord(payload.installation);
 });
