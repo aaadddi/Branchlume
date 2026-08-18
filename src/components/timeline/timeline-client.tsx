@@ -203,14 +203,54 @@ export function TimelineClient({
 
   const fullStart = useMemo(() => new Date(windowStart), [windowStart]);
   const fullEnd = useMemo(() => new Date(windowEnd), [windowEnd]);
-  // Default focuses on recent activity rather than the whole history —
-  // full history is still one click away via the "All" preset.
-  const defaultStart = useMemo(
-    () => new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS)),
-    [fullStart, fullEnd]
-  );
 
-  const [range, setRange] = useState<[Date, Date]>(() => [defaultStart, fullEnd]);
+  // Captured once on mount rather than read live during render — a branch
+  // that's still open only needs an approximate "now" boundary for its
+  // still-in-progress span, not a live-updating clock.
+  const [nowMs] = useState(() => Date.now());
+
+  // Default view frames the actual branch/PR activity, not the repo's
+  // entire linear history — a repo whose real work comes in short bursts
+  // separated by long quiet stretches (typical for anything young, or
+  // between releases) would otherwise bury that burst in a sea of empty
+  // axis, the same problem that made branches hard to even find before the
+  // visibility-threshold fix. Falls back to the old fixed-lookback window
+  // for a repo with no branch/PR data at all (only direct pushes to main),
+  // where there's no finer-grained client-side signal to focus on.
+  const branchActivityRange = useMemo(() => {
+    if (branches.length === 0) return null;
+    let start = Infinity;
+    let end = -Infinity;
+    for (const b of branches) {
+      const s = new Date(b.createdAt).getTime();
+      const e = b.mergedAt ? new Date(b.mergedAt).getTime() : nowMs;
+      if (s < start) start = s;
+      if (e > end) end = e;
+    }
+    return { start, end };
+  }, [branches, nowMs]);
+
+  const defaultStart = useMemo(() => {
+    if (branchActivityRange) {
+      // Pad by a third of the activity span (minimum a day) so the cluster
+      // doesn't butt right up against the chart's edges.
+      const span = Math.max(branchActivityRange.end - branchActivityRange.start, DAY_MS);
+      const pad = Math.max(span / 3, DAY_MS);
+      return new Date(Math.max(fullStart.getTime(), branchActivityRange.start - pad));
+    }
+    return new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS));
+  }, [branchActivityRange, fullStart, fullEnd]);
+
+  const defaultEnd = useMemo(() => {
+    if (branchActivityRange) {
+      const span = Math.max(branchActivityRange.end - branchActivityRange.start, DAY_MS);
+      const pad = Math.max(span / 3, DAY_MS);
+      return new Date(Math.min(fullEnd.getTime(), branchActivityRange.end + pad));
+    }
+    return fullEnd;
+  }, [branchActivityRange, fullEnd]);
+
+  const [range, setRange] = useState<[Date, Date]>(() => [defaultStart, defaultEnd]);
   const [history, setHistory] = useState<Array<[Date, Date]>>([]);
   const [served, setServed] = useState<Granularity>("month");
   const [commits, setCommits] = useState<CommitRow[]>([]);
@@ -240,11 +280,6 @@ export function TimelineClient({
     document.addEventListener("click", onClick);
     return () => document.removeEventListener("click", onClick);
   }, [menuOpen]);
-
-  // Captured once on mount rather than read live during render — a branch
-  // that's still open only needs an approximate "now" boundary for its
-  // still-in-progress span, not a live-updating clock.
-  const [nowMs] = useState(() => Date.now());
 
   const cacheRef = useRef(
     new Map<string, { served: Granularity; data: Bucket[] | CommitRow[] }>()
@@ -289,7 +324,7 @@ export function TimelineClient({
     return () => clearTimeout(timer);
   }, [range, repoId]);
 
-  const isDefaultView = range[0].getTime() === defaultStart.getTime() && range[1].getTime() === fullEnd.getTime();
+  const isDefaultView = range[0].getTime() === defaultStart.getTime() && range[1].getTime() === defaultEnd.getTime();
 
   const t0 = range[0].getTime();
   const t1raw = range[1].getTime();
