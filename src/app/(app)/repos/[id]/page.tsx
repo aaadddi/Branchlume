@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { triggerManualSync } from "@/lib/repos";
+import { triggerManualSync, repoSyncStatus } from "@/lib/repos";
 import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
@@ -48,14 +48,33 @@ export default async function RepoTimeline({
     }),
   ]);
 
-  const status = repo.lastSyncedAt ? "synced" : repo.lastSyncedCursor ? "syncing" : "pending";
+  const status = repoSyncStatus(repo);
 
   if (!repo.lastSyncedAt || commitCount === 0 || !firstEvent || !lastEvent) {
     return (
       <RepoShell repo={repo} status={status} topBranches={[]} activeTab="timeline">
-        <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
-          No data yet &mdash; the sync worker may still be processing this repo.
-        </p>
+        {status === "failed" ? (
+          <div className="rounded-2xl border border-dashed p-8 text-sm" style={{ borderColor: "var(--danger)" }}>
+            <p className="font-medium" style={{ color: "var(--danger)" }}>
+              Sync failed
+            </p>
+            {repo.lastSyncError && <p className="mt-1 text-muted">{repo.lastSyncError}</p>}
+            {userId && (
+              <form action={resync.bind(null, repo.id, userId)} className="mt-4">
+                <button
+                  type="submit"
+                  className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted hover:border-accent hover:text-accent-ink dark:hover:text-accent"
+                >
+                  &#8635; Re-sync repo
+                </button>
+              </form>
+            )}
+          </div>
+        ) : (
+          <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
+            No data yet &mdash; the sync worker may still be processing this repo.
+          </p>
+        )}
       </RepoShell>
     );
   }

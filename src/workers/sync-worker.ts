@@ -1,7 +1,7 @@
-import { Worker, type Job } from "bullmq";
+import { Worker, UnrecoverableError, type Job } from "bullmq";
 import { createRedisConnection } from "../lib/redis.ts";
 import { prisma } from "../lib/prisma.ts";
-import { REPO_SYNC_QUEUE, repoSyncQueue, type RepoSyncJobData } from "../lib/queue.ts";
+import { REPO_SYNC_QUEUE, repoSyncQueue, releaseRepoSyncLock, type RepoSyncJobData } from "../lib/queue.ts";
 import {
   getOctokit,
   fetchCommitHistoryPage,
@@ -41,6 +41,16 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
   // installation tokens in-process for their real ~59min lifetime, so this
   // only ever hits the network when the previous one has actually expired.
   const token = await resolveSyncToken(repo, job.data.syncAsUserId);
+  // resolveSyncToken already decided this repo can't be synced (no
+  // installation, no usable per-user token, and it's private so the shared
+  // GITHUB_SYNC_TOKEN doesn't apply) — don't burn 5 retries × exponential
+  // backoff finding that out the hard way against GitHub's API. Also spares
+  // the shared token's rate limit, which every public repo's sync depends on.
+  if (repo.isPrivate && !token) {
+    throw new UnrecoverableError(
+      `no usable GitHub token for private repo ${repo.owner}/${repo.name} (no installation, no per-user token)`
+    );
+  }
   const octokit = getOctokit(token);
   const isInitialSync = previousSyncedAt === null;
   const sinceIso = isInitialSync ? null : previousSyncedAt.toISOString();
@@ -100,7 +110,10 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
     // that same id right now, so adding with it here would just no-op
     // against itself and silently drop the continuation.
     await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId: repo.id, syncAsUserId: job.data.syncAsUserId });
-    return;
+    // Tells createSyncWorker's `completed` handler not to release the
+    // repo-sync lock yet — the logical sync is still running, just handed
+    // off to a fresh job.
+    return { reachedEnd: false };
   }
 
   // Merged PRs + branch HEADs + tags + the live PR snapshot are cheap enough
@@ -138,13 +151,65 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
 
   await prisma.repo.update({
     where: { id: repo.id },
-    data: { lastSyncedAt: syncCompletedAt, lastSyncedCursor: null, lastActivityAt: latestActivityAt },
+    data: {
+      lastSyncedAt: syncCompletedAt,
+      lastSyncedCursor: null,
+      lastActivityAt: latestActivityAt,
+      // Clear a stale failure now that a sync has actually gone through —
+      // repoSyncStatus already ignores an old failure once lastSyncedAt
+      // moves past it, but there's no reason to keep the dead error message
+      // around for repoSyncStatus's tooltip-text callers to trip over.
+      lastSyncError: null,
+      lastSyncFailedAt: null,
+    },
   });
+
+  return { reachedEnd: true };
 }
 
 export function createSyncWorker() {
-  return new Worker<RepoSyncJobData>(REPO_SYNC_QUEUE, processRepoSync, {
+  const worker = new Worker<RepoSyncJobData>(REPO_SYNC_QUEUE, processRepoSync, {
     connection: createRedisConnection(),
     concurrency: 3,
   });
+
+  // The repo-sync lock (queue.ts's acquireRepoSyncLock) spans the whole
+  // multi-hop sync, not one BullMQ job — a continuation hop completing here
+  // does NOT mean the sync is done (see processRepoSync's `reachedEnd`
+  // return). Only release once a hop actually reaches the end, or once a hop
+  // has permanently failed (no further attempts will run under this lock).
+  // `job.isFailed()` checks the real state in Redis rather than comparing
+  // attemptsMade to the configured limit, since an UnrecoverableError (see
+  // the token check above) fails a job on its first attempt regardless of
+  // how many retries were configured.
+  worker.on("completed", (job) => {
+    if (job.returnvalue?.reachedEnd) {
+      releaseRepoSyncLock(job.data.repoId).catch((err) =>
+        console.error(`[sync-worker] failed to release sync lock for repo ${job.data.repoId}:`, err)
+      );
+    }
+  });
+
+  worker.on("failed", (job, err) => {
+    if (!job) return;
+    job
+      .isFailed()
+      .then(async (terminallyFailed) => {
+        if (!terminallyFailed) return; // will retry — don't surface a failure that hasn't actually stuck yet
+        await Promise.all([
+          releaseRepoSyncLock(job.data.repoId),
+          prisma.repo.update({
+            where: { id: job.data.repoId },
+            // Truncated — this is a UI tooltip, not a log; the full stack
+            // trace already went to console.error below.
+            data: { lastSyncError: err.message.slice(0, 500), lastSyncFailedAt: new Date() },
+          }),
+        ]);
+      })
+      .catch((releaseErr) =>
+        console.error(`[sync-worker] failed to record/release failure for repo ${job.data.repoId}:`, releaseErr)
+      );
+  });
+
+  return worker;
 }

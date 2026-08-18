@@ -32,7 +32,16 @@ scanWorker.on("failed", (job, err) => {
 await scheduleResyncScan();
 console.log("[resync-scan] listening on queue 'resync-scan', tick scheduled");
 
-process.on("SIGINT", async () => {
-  await Promise.all([worker.close(), scanWorker.close()]);
-  process.exit(0);
-});
+// SIGTERM (not just SIGINT) matters here specifically because this runs as
+// a container in production — Docker/Kubernetes/systemd send SIGTERM on
+// stop/redeploy, not SIGINT (that's a terminal Ctrl+C signal). Without a
+// SIGTERM handler, an orchestrated shutdown would hard-kill this process
+// after its grace period, potentially mid-job, instead of letting
+// `worker.close()` drain in-flight jobs first.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, async () => {
+    console.log(`[sync-worker] received ${signal}, draining in-flight jobs before exit`);
+    await Promise.all([worker.close(), scanWorker.close()]);
+    process.exit(0);
+  });
+}
