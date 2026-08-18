@@ -29,11 +29,11 @@ export function RepoCard({
 }) {
   const body = (
     <div
-      className={`flex items-center justify-between gap-4 rounded-2xl border border-border bg-surface px-4 py-3 shadow-card transition-shadow ${
+      className={`flex items-center gap-6 rounded-2xl border border-border bg-surface px-4 py-3 shadow-card transition-shadow ${
         href ? "hover:shadow-[0_1px_2px_rgba(28,28,34,0.06),0_12px_28px_-10px_rgba(28,28,34,0.18)]" : ""
       }`}
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 shrink-0 items-center gap-3">
         <BranchThumbnail branches={branches ?? []} width={56} height={26} className="w-14 shrink-0" />
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -47,10 +47,13 @@ export function RepoCard({
             )}
           </div>
           {description && <div className="truncate text-xs text-muted">{description}</div>}
-          {meta && <div className="mt-0.5 flex items-center gap-3 font-mono text-[11px] text-muted-faint">{meta}</div>}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-4">
+      {/* A wide row (this is used at full page width) with only a name
+          block and a right-aligned status cluster leaves a dead gap in the
+          middle — meta fills that space instead of hiding under the name. */}
+      {meta && <div className="hidden flex-1 items-center gap-8 font-mono text-xs text-muted-faint md:flex">{meta}</div>}
+      <div className="ml-auto flex shrink-0 items-center gap-4">
         {sparkline && sparkline.length >= 2 && (
           <Sparkline id={`${owner}-${name}`} points={sparkline} width={72} height={24} className="hidden w-[72px] sm:block" />
         )}

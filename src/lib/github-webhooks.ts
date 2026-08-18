@@ -1,0 +1,80 @@
+// Webhook dispatch — deliberately split out of lib/github-app.ts, which is
+// a dependency of resolveSyncToken and therefore reachable from the
+// standalone worker script (plain `node`, no path-alias resolution). This
+// file needs lib/repos.ts (Next-only, @/ aliases), so keeping it separate
+// means the worker's import graph never has to load it.
+import { prisma } from "@/lib/prisma";
+import { triggerManualSync } from "@/lib/repos";
+import { getGithubApp, upsertInstallationRecord, releaseInstallation, releaseRepo } from "@/lib/github-app";
+
+// Registered once per process — Node caches the module, so importing this
+// file (which the webhook route does, to call verifyAndDispatchWebhook) is
+// enough to wire these up exactly once.
+const githubApp = getGithubApp();
+
+githubApp.webhooks.on("push", async ({ payload }) => {
+  const owner = payload.repository.owner?.login;
+  if (!owner) return;
+  const repo = await prisma.repo.findUnique({
+    where: { owner_name: { owner, name: payload.repository.name } },
+  });
+  if (!repo?.installationId) return;
+  // Reuses the same 60s cooldown every manual-sync UI path already goes
+  // through — a burst of pushes debounces for free, no new logic needed.
+  await triggerManualSync(repo.id);
+});
+
+// PR/review/CI state (PullRequest.reviewDecision, checkStatus, Issue rows)
+// only changes on these — a push alone won't catch someone approving a
+// review or CI finishing with no new commits. Reuses the exact same
+// debounced full resync as `push` rather than a separate lightweight path;
+// the resync-scan poller (lib/resync-schedule.ts) is the safety net for any
+// delivery this misses. Scoped to `check_suite.completed` specifically —
+// `requested`/`in_progress` fire far more often and carry no new state
+// worth a resync.
+githubApp.webhooks.on(
+  ["pull_request", "pull_request_review", "check_suite.completed"],
+  async ({ payload }) => {
+    const owner = payload.repository.owner?.login;
+    if (!owner) return;
+    const repo = await prisma.repo.findUnique({
+      where: { owner_name: { owner, name: payload.repository.name } },
+    });
+    if (!repo?.installationId) return;
+    await triggerManualSync(repo.id);
+  }
+);
+
+githubApp.webhooks.on("installation.created", async ({ payload }) => {
+  await upsertInstallationRecord(payload.installation);
+});
+
+githubApp.webhooks.on(["installation.deleted", "installation.suspend"], async ({ payload }) => {
+  const installationId = String(payload.installation.id);
+  await prisma.githubAppInstallation
+    .update({ where: { installationId }, data: { suspendedAt: new Date() } })
+    .catch(() => {}); // registry row may not exist if the callback never ran for this install
+  await releaseInstallation(installationId);
+});
+
+githubApp.webhooks.on("installation.unsuspend", async ({ payload }) => {
+  await prisma.githubAppInstallation
+    .update({ where: { installationId: String(payload.installation.id) }, data: { suspendedAt: null } })
+    .catch(() => {});
+});
+
+githubApp.webhooks.on("installation_repositories.removed", async ({ payload }) => {
+  for (const repo of payload.repositories_removed) {
+    const [owner, name] = repo.full_name.split("/");
+    await releaseRepo(owner, name);
+  }
+});
+
+/** Verifies the signature (throws if invalid) and dispatches to the handlers registered above. Callers must read the raw body via request.text() — never request.json() first, verification needs the exact original bytes. */
+export async function verifyAndDispatchWebhook(request: Request): Promise<void> {
+  const id = request.headers.get("x-github-delivery") ?? "";
+  const name = request.headers.get("x-github-event") ?? "";
+  const signature = request.headers.get("x-hub-signature-256") ?? "";
+  const payload = await request.text();
+  await githubApp.webhooks.verifyAndReceive({ id, name: name as never, payload, signature });
+}

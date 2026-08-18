@@ -1,5 +1,9 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export function daysAgo(days: number): Date {
+  return new Date(Date.now() - days * DAY_MS);
+}
+
 export function relativeTime(iso: string | null | Date): string {
   if (!iso) return "";
   const diffMs = Date.now() - new Date(iso).getTime();

@@ -27,6 +27,15 @@ export type BranchSpineDTO = {
   uniqueAuthors: number;
   significanceScore: number;
   colorIndex: number;
+  // Matched from the PullRequest table by head ref name — null when the
+  // branch has no known PR (e.g. pushed straight to the ref, or synced
+  // before Phase 2 added PR tracking).
+  prNumber: number | null;
+  checkStatus: "success" | "failure" | "pending" | null;
+  reviewDecision: string | null;
+  additions: number | null;
+  deletions: number | null;
+  changedFiles: number | null;
 };
 
 export type ReleaseDTO = { name: string; sha: string | null; timestamp: string };
@@ -173,7 +182,8 @@ export function TimelineClient({
   commitCount: number;
   branchCount: number;
   contributorCount: number;
-  resyncAction: () => Promise<void>;
+  /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
+  resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
   branches: BranchSpineDTO[];
   releases: ReleaseDTO[];
@@ -631,15 +641,19 @@ export function TimelineClient({
           </button>
           {menuOpen && (
             <div className="absolute right-0 top-[calc(100%+8px)] z-20 w-64 rounded-xl border border-border bg-surface p-3 shadow-card">
-              <form action={resyncAction}>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-surface-sunken"
-                >
-                  &#8635; Re-sync repo
-                </button>
-              </form>
-              <div className="my-2 border-t border-border" />
+              {resyncAction && (
+                <>
+                  <form action={resyncAction}>
+                    <button
+                      type="submit"
+                      className="w-full rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-surface-sunken"
+                    >
+                      &#8635; Re-sync repo
+                    </button>
+                  </form>
+                  <div className="my-2 border-t border-border" />
+                </>
+              )}
               <label className="mb-1 block text-[10px] uppercase tracking-wide text-muted">
                 Search branches
               </label>
@@ -776,15 +790,27 @@ export function TimelineClient({
           </g>
 
           {/* branch lanes */}
-          {lanes.map((l, i) => (
+          {lanes.map((l, i) => {
+            const pillWidth = Math.min(220, l.name.length * 11.2 + 28);
+            const pillLeft = l.peakX - Math.min(110, l.name.length * 5.6 + 14);
+            const pillTop = l.labelY - 12;
+            const checkColor =
+              l.raw.checkStatus === "success"
+                ? "var(--success)"
+                : l.raw.checkStatus === "failure"
+                  ? "var(--danger)"
+                  : l.raw.checkStatus === "pending"
+                    ? "var(--info)"
+                    : null;
+            return (
             <g key={i} className="cursor-pointer" onClick={() => onBranchClick(l.raw)}>
               <path d={l.path} fill="none" stroke={l.color} strokeWidth={l.strokeWidth} />
               {/* merge point marker where the branch rejoins main */}
               <circle cx={l.xEnd} cy={MAIN_Y} r={3} fill={l.color} />
               <rect
-                x={l.peakX - Math.min(110, l.name.length * 5.6 + 14)}
-                y={l.labelY - 12}
-                width={Math.min(220, l.name.length * 11.2 + 28)}
+                x={pillLeft}
+                y={pillTop}
+                width={pillWidth}
                 height={19}
                 rx={9}
                 fill={palette.surface}
@@ -803,8 +829,14 @@ export function TimelineClient({
                 {l.name.length > 22 ? l.name.slice(0, 20) + "…" : l.name}
                 <title>{`${l.name} · ${l.commitCount} commits · ${l.uniqueAuthors} authors`}</title>
               </text>
+              {checkColor && (
+                <circle cx={pillLeft + pillWidth} cy={pillTop} r={3.5} fill={checkColor} stroke={palette.surface} strokeWidth={1.5}>
+                  <title>{`CI: ${l.raw.checkStatus}`}</title>
+                </circle>
+              )}
             </g>
-          ))}
+            );
+          })}
 
           {/* "+N" clusters for branches folded out by the visibility/tier cap */}
           {hiddenClusters.map((c, i) => (

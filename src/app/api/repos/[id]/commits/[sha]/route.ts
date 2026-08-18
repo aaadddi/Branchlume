@@ -53,7 +53,7 @@ export async function GET(
     });
   }
 
-  const token = await resolveSyncToken(repo.isPrivate, userId);
+  const token = await resolveSyncToken(repo, userId);
   const octokit = getOctokit(token);
   const res = await octokit.request(
     "GET /repos/{owner}/{repo}/commits/{ref}",

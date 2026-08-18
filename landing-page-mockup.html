@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Landing page mockup — git timeline product</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #0B0B0C;
+    --ink-raised: #131315;
+    --paper: #F5F5F4;
+    --mist: #9A9A9F;
+    --mist-dim: #6B6B70;
+    --line: #232326;
+    --line-soft: rgba(255,255,255,0.06);
+    --signal: #FF5C28;
+    --signal-dim: rgba(255,92,40,0.12);
+    --b-blue: #4C8DFF;
+    --b-green: #2BB673;
+    --b-violet: #9B8CFF;
+    --font-display: 'Inter', -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', 'SF Mono', monospace;
+    --container: 1120px;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--font-display);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+
+  a { color: inherit; text-decoration: none; }
+
+  .wrap {
+    max-width: var(--container);
+    margin: 0 auto;
+    padding: 0 32px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--mist);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .eyebrow::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--signal);
+    display: inline-block;
+  }
+
+  /* ---------- NAV ---------- */
+  nav {
+    border-bottom: 0.5px solid var(--line);
+    position: sticky;
+    top: 0;
+    background: rgba(11,11,12,0.85);
+    backdrop-filter: blur(10px);
+    z-index: 50;
+  }
+
+  .nav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 64px;
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+  }
+
+  .logo-mark {
+    width: 20px;
+    height: 20px;
+  }
+
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 32px;
+    font-size: 13.5px;
+    color: var(--mist);
+  }
+
+  .nav-links a:hover { color: var(--paper); }
+
+  .nav-cta {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  /* ---------- BUTTONS ---------- */
+  .btn {
+    font-family: var(--font-display);
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 9px 16px;
+    border-radius: 6px;
+    border: 0.5px solid transparent;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.15s ease;
+  }
+
+  .btn-primary {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .btn-primary:hover { background: #fff; transform: translateY(-1px); }
+
+  .btn-ghost {
+    color: var(--paper);
+    border-color: var(--line);
+  }
+  .btn-ghost:hover { border-color: var(--mist-dim); background: var(--line-soft); }
+
+  .btn-signal {
+    background: var(--signal);
+    color: #1A0A04;
+  }
+  .btn-signal:hover { background: #ff6b3d; transform: translateY(-1px); }
+
+  /* ---------- HERO ---------- */
+  .hero {
+    padding: 96px 0 64px;
+    text-align: center;
+  }
+
+  .hero h1 {
+    font-size: clamp(34px, 5.4vw, 60px);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.06;
+    max-width: 780px;
+    margin: 24px auto 20px;
+  }
+
+  .hero h1 .accent { color: var(--signal); }
+
+  .hero p.sub {
+    font-size: 17px;
+    color: var(--mist);
+    max-width: 520px;
+    margin: 0 auto 36px;
+    line-height: 1.55;
+  }
+
+  .hero-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  .hero-note {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--mist-dim);
+  }
+
+  /* ---------- TIMELINE VISUAL (signature) ---------- */
+  .timeline-panel {
+    max-width: 920px;
+    margin: 64px auto 0;
+    border: 0.5px solid var(--line);
+    border-radius: 14px;
+    background: var(--ink-raised);
+    overflow: hidden;
+    text-align: left;
+  }
+
+  .timeline-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 20px;
+    border-bottom: 0.5px solid var(--line);
+  }
+
+  .repo-tag {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--mist);
+  }
+
+  .dot-row { display: flex; gap: 6px; }
+  .rdot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+
+  .legend {
+    display: flex;
+    gap: 16px;
+    padding: 14px 20px 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--mist);
+  }
+  .legend span { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 12px; height: 2px; border-radius: 1px; display: inline-block; }
+
+  .timeline-svg-wrap { padding: 4px 20px 20px; }
+
+  .branch-path {
+    stroke-dasharray: 1000;
+    stroke-dashoffset: 1000;
+    animation: draw 1.8s ease forwards;
+  }
+  .branch-path.d1 { animation-delay: 0.1s; }
+  .branch-path.d2 { animation-delay: 0.4s; }
+  .branch-path.d3 { animation-delay: 0.7s; }
+  .branch-path.main { animation-delay: 0s; }
+
+  @keyframes draw {
+    to { stroke-dashoffset: 0; }
+  }
+
+  .commit-dot {
+    opacity: 0;
+    animation: pop 0.3s ease forwards;
+  }
+
+  @keyframes pop {
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .branch-path { animation: none; stroke-dashoffset: 0; }
+    .commit-dot { animation: none; opacity: 1; }
+  }
+
+  /* ---------- SECTION SHARED ---------- */
+  section { padding: 88px 0; }
+  .section-head {
+    text-align: center;
+    max-width: 560px;
+    margin: 0 auto 56px;
+  }
+  .section-head h2 {
+    font-size: clamp(26px, 3.4vw, 36px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 16px 0 12px;
+  }
+  .section-head p {
+    color: var(--mist);
+    font-size: 15.5px;
+    line-height: 1.6;
+  }
+
+  .divider {
+    height: 0.5px;
+    background: var(--line);
+    border: none;
+  }
+
+  /* ---------- PROBLEM ---------- */
+  .problem-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border: 0.5px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .problem-card {
+    background: var(--ink);
+    padding: 28px 24px;
+  }
+
+  .problem-card .tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--mist-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  .problem-card h3 {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 10px 0 8px;
+  }
+
+  .problem-card p {
+    font-size: 13.5px;
+    color: var(--mist);
+    line-height: 1.6;
+  }
+
+  /* ---------- HOW IT WORKS ---------- */
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 32px;
+  }
+
+  .step .hash {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--signal);
+    background: var(--signal-dim);
+    padding: 3px 8px;
+    border-radius: 4px;
+    display: inline-block;
+    margin-bottom: 18px;
+  }
+
+  .step h3 {
+    font-size: 17px;
+    font-weight: 600;
+    margin-bottom: 8px;
+    letter-spacing: -0.01em;
+  }
+
+  .step p {
+    font-size: 14px;
+    color: var(--mist);
+    line-height: 1.6;
+  }
+
+  /* ---------- FEATURES ---------- */
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border: 0.5px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .feature-card {
+    background: var(--ink);
+    padding: 24px 20px;
+  }
+
+  .feature-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 16px;
+    background: var(--ink-raised);
+    border: 0.5px solid var(--line);
+  }
+
+  .feature-card h4 {
+    font-size: 14.5px;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+
+  .feature-card p {
+    font-size: 13px;
+    color: var(--mist);
+    line-height: 1.55;
+  }
+
+  /* ---------- PERSONAS ---------- */
+  .persona-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 24px;
+  }
+
+  .persona {
+    border: 0.5px solid var(--line);
+    border-radius: 12px;
+    padding: 24px;
+  }
+
+  .persona .tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--mist-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 10px;
+    display: block;
+  }
+
+  .persona h4 {
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+
+  .persona p {
+    font-size: 13.5px;
+    color: var(--mist);
+    line-height: 1.6;
+  }
+
+  /* ---------- FINAL CTA ---------- */
+  .final-cta {
+    text-align: center;
+    padding: 96px 0;
+  }
+
+  .final-cta h2 {
+    font-size: clamp(28px, 4vw, 42px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    max-width: 640px;
+    margin: 20px auto 16px;
+  }
+
+  .final-cta p {
+    color: var(--mist);
+    font-size: 15.5px;
+    margin-bottom: 32px;
+  }
+
+  .final-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  /* ---------- FOOTER ---------- */
+  footer {
+    border-top: 0.5px solid var(--line);
+    padding: 40px 0;
+  }
+
+  .footer-inner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12.5px;
+    color: var(--mist-dim);
+  }
+
+  .footer-links {
+    display: flex;
+    gap: 24px;
+  }
+  .footer-links a:hover { color: var(--mist); }
+
+  @media (max-width: 860px) {
+    .nav-links { display: none; }
+    .problem-grid, .persona-row { grid-template-columns: 1fr; }
+    .feature-grid { grid-template-columns: repeat(2, 1fr); }
+    .steps { grid-template-columns: 1fr; gap: 40px; }
+    .footer-inner { flex-direction: column; gap: 16px; text-align: center; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap nav-inner">
+    <div class="logo">
+      <svg class="logo-mark" viewBox="0 0 20 20" fill="none">
+        <line x1="2" y1="10" x2="18" y2="10" stroke="#FF5C28" stroke-width="2" stroke-linecap="round"/>
+        <path d="M6 10 C 8 10, 8 4, 11 4 L 15 4" stroke="#4C8DFF" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+        <circle cx="6" cy="10" r="1.6" fill="#FF5C28"/>
+      </svg>
+      <span>gitline <span style="color:var(--mist-dim);font-weight:400">(placeholder name)</span></span>
+    </div>
+    <div class="nav-links">
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#personas">Who it's for</a>
+      <a href="#">Pricing</a>
+    </div>
+    <div class="nav-cta">
+      <a class="btn btn-ghost" href="#">Sign in</a>
+      <a class="btn btn-primary" href="#">Connect GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="eyebrow">Git history, visualized</span>
+    <h1>See what happened in your codebase<br>without reading <span class="accent">git log</span>.</h1>
+    <p class="sub">A visual timeline of every branch, commit, and merge. Click a branch to see its full history and who worked on it. No installs, no git commands.</p>
+    <div class="hero-actions">
+      <a class="btn btn-signal" href="#">Connect GitHub</a>
+      <a class="btn btn-ghost" href="#">Try it on a public repo →</a>
+    </div>
+    <div class="hero-note">No signup needed to browse a public repository</div>
+
+    <div class="timeline-panel">
+      <div class="timeline-panel-head">
+        <div class="repo-tag">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9A9A9F" stroke-width="1.6"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+          acme/checkout-service
+        </div>
+        <div class="dot-row"><div class="rdot"></div><div class="rdot"></div><div class="rdot"></div></div>
+      </div>
+
+      <div class="legend">
+        <span><span class="swatch" style="background:#FF5C28"></span>main</span>
+        <span><span class="swatch" style="background:#4C8DFF"></span>feature/login</span>
+        <span><span class="swatch" style="background:#2BB673"></span>feature/api</span>
+        <span><span class="swatch" style="background:#9B8CFF"></span>hotfix/audit</span>
+      </div>
+
+      <div class="timeline-svg-wrap">
+        <svg width="100%" viewBox="0 0 880 200" role="img">
+          <title>Animated branch-line timeline</title>
+          <desc>Main branch as a continuous orange line with colored feature and hotfix branches diverging and merging back in</desc>
+
+          <line x1="60" y1="10" x2="60" y2="170" stroke="#232326" stroke-width="0.5"/>
+          <line x1="280" y1="10" x2="280" y2="170" stroke="#232326" stroke-width="0.5"/>
+          <line x1="500" y1="10" x2="500" y2="170" stroke="#232326" stroke-width="0.5"/>
+          <line x1="720" y1="10" x2="720" y2="170" stroke="#232326" stroke-width="0.5"/>
+
+          <line class="branch-path main" x1="30" y1="100" x2="850" y2="100" stroke="#FF5C28" stroke-width="1.6" stroke-linecap="round"/>
+
+          <path class="branch-path d1" d="M150 100 C 190 100, 190 50, 230 50 L 340 50 C 380 50, 380 100, 420 100" fill="none" stroke="#4C8DFF" stroke-width="1.4"/>
+          <path class="branch-path d2" d="M260 100 C 300 100, 300 150, 340 150 L 440 150 C 480 150, 480 100, 520 100" fill="none" stroke="#2BB673" stroke-width="1.4"/>
+          <path class="branch-path d3" d="M560 100 C 590 100, 590 60, 620 60 L 680 60 C 710 60, 710 100, 740 100" fill="none" stroke="#9B8CFF" stroke-width="1.4"/>
+
+          <circle class="commit-dot" style="animation-delay:1.9s" cx="150" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.0s" cx="260" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.1s" cx="420" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.2s" cx="520" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.3s" cx="560" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.4s" cx="740" cy="100" r="3.5" fill="#FF5C28"/>
+          <circle class="commit-dot" style="animation-delay:2.5s" cx="820" cy="100" r="3.5" fill="#FF5C28"/>
+
+          <rect class="commit-dot" style="animation-delay:2.0s" x="412" y="18" width="16" height="16" rx="3" fill="#BA7517"/>
+          <text class="commit-dot" style="animation-delay:2.0s" x="420" y="26" text-anchor="middle" dominant-baseline="central" font-size="9" fill="#1A0A04" font-family="JetBrains Mono">v2.3</text>
+
+          <text x="60" y="188" font-size="11" fill="#6B6B70" font-family="JetBrains Mono" text-anchor="middle">Jan</text>
+          <text x="280" y="188" font-size="11" fill="#6B6B70" font-family="JetBrains Mono" text-anchor="middle">Apr</text>
+          <text x="500" y="188" font-size="11" fill="#6B6B70" font-family="JetBrains Mono" text-anchor="middle">Jul</text>
+          <text x="720" y="188" font-size="11" fill="#6B6B70" font-family="JetBrains Mono" text-anchor="middle">Oct</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+</header>
+
+<hr class="divider">
+
+<section id="problem">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">The problem</span>
+      <h2>Existing tools weren't built for a quick check-in</h2>
+      <p>They're built for running git commands, not for understanding what happened.</p>
+    </div>
+    <div class="problem-grid">
+      <div class="problem-card">
+        <span class="tag">Terminal</span>
+        <h3>git log is a wall of text</h3>
+        <p>Reading raw history means scrolling hundreds of lines to answer a simple question about one branch.</p>
+      </div>
+      <div class="problem-card">
+        <span class="tag">Desktop clients</span>
+        <h3>Built for operations, not glances</h3>
+        <p>Rebase buttons, staging areas, conflict tools — dense by necessity for developers doing git work. Overkill for a status check.</p>
+      </div>
+      <div class="problem-card">
+        <span class="tag">Network graphs</span>
+        <h3>Cluttered past a handful of branches</h3>
+        <p>GitHub's built-in graph gets unreadable fast, and it doesn't tell you what actually needs your attention.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section id="how">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">How it works</span>
+      <h2>Three steps to a full picture</h2>
+    </div>
+    <div class="steps">
+      <div class="step">
+        <span class="hash">4f8a2c</span>
+        <h3>Connect a repo</h3>
+        <p>Sign in with GitHub, or paste a public repo URL — no account needed to look around first.</p>
+      </div>
+      <div class="step">
+        <span class="hash">7b19e0</span>
+        <h3>See the whole timeline</h3>
+        <p>Main runs as one continuous line. Every branch shows up in its own color, diverging and merging back in.</p>
+      </div>
+      <div class="step">
+        <span class="hash">c3d64a</span>
+        <h3>Click a branch to dig in</h3>
+        <p>Full commit history, contributors, and how long it's been open — everything about that branch, one click away.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section id="features">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">What you get</span>
+      <h2>Built for a five-minute check-in</h2>
+    </div>
+    <div class="feature-grid">
+      <div class="feature-card">
+        <div class="feature-icon">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#FF5C28" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+        </div>
+        <h4>Branch health</h4>
+        <p>Stale branches and long-open work surface on their own — nothing to dig for.</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#4C8DFF" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </div>
+        <h4>Contributor breakdown</h4>
+        <p>Who committed to a branch, and how much — sorted, per branch, not buried in a global list.</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2BB673" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        </div>
+        <h4>Zoom to any detail</h4>
+        <p>Years of history at a glance, or drag into a single week to see every commit.</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9B8CFF" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <h4>Public repos, instantly</h4>
+        <p>Paste any public GitHub URL and see its timeline — no login, no waiting.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section id="personas">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Who it's for</span>
+      <h2>For anyone who needs the story, not the commands</h2>
+    </div>
+    <div class="persona-row">
+      <div class="persona">
+        <span class="tag">Engineering leads</span>
+        <h4>Know your team's status before standup</h4>
+        <p>See what's stale, what's active, and who's shipping — without pinging anyone.</p>
+      </div>
+      <div class="persona">
+        <span class="tag">Open-source maintainers</span>
+        <h4>Show a project is alive</h4>
+        <p>A public, shareable view of real activity — commit velocity, contributors, release cadence.</p>
+      </div>
+      <div class="persona">
+        <span class="tag">Developers, new to a repo</span>
+        <h4>Get oriented in minutes</h4>
+        <p>Understand how a codebase evolved before you touch a single file.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section class="final-cta">
+  <div class="wrap">
+    <span class="eyebrow">Get started</span>
+    <h2>Connect a repo and see it in under a minute.</h2>
+    <p>Free for public repositories. No credit card.</p>
+    <div class="final-actions">
+      <a class="btn btn-signal" href="#">Connect GitHub</a>
+      <a class="btn btn-ghost" href="#">Try a public repo</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap footer-inner">
+    <span>© 2026 — mockup for internal review</span>
+    <div class="footer-links">
+      <a href="#">Docs</a>
+      <a href="#">GitHub</a>
+      <a href="#">Twitter</a>
+      <a href="#">Privacy</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,25 +1,31 @@
 @import "tailwindcss";
 
 /* Manual (class-based) dark mode instead of prefers-color-scheme, so the
-   toggle button can override the OS setting. Initial class is set by an
-   inline script in layout.tsx before hydration to avoid a flash. */
+   toggle button can override the OS setting. The class is read from a
+   "theme" cookie server-side in layout.tsx — no class (including on a
+   visitor's first-ever request, before they've picked a preference) means
+   light, this app's default theme. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Light is the primary, hero-carrying theme (warm ivory ground, white
-   cards on shadow) — dark is Tokyo Night, unchanged, reachable from the
-   toggle. Branch/accent hues here are the same values timeline-client.tsx
-   uses internally for the chart itself, just promoted to CSS vars so the
-   rest of the UI (thumbnails, sparklines, pills) can match it exactly. */
+/* Values from Branchlume_Design_Language.docx (Aug 2026 refresh) — warm
+   cream ground, one reserved semantic palette (success/warning/danger/info)
+   kept separate from the branch-visualization palette below, which stays
+   the one deliberately colorful part of the UI. Dark values are the doc's
+   own dark-mode tokens where given (bg/surface/text/border/accent); the
+   semantic dark pairs are this file's own extrapolation since the doc
+   defers full dark-mode semantics to a later pass. */
 :root {
-  --background: #faf8f3;
-  --foreground: #1c1c22;
+  --background: #f8f7f3;
+  --foreground: #171717;
   --surface: #ffffff;
-  --surface-sunken: #f2efe7;
-  --border: #ece7da;
-  --muted: #6c6b78;
-  --muted-faint: #9b9aa8;
-  --accent: #dd6b20;
-  --accent-ink: #c05a1c;
+  --surface-sunken: #f3f1eb;
+  --border: #e8e5de;
+  --border-strong: #d9d5cc;
+  --muted: #6f6d68;
+  --muted-faint: #9a9790;
+  --accent: #f06a24;
+  --accent-ink: #d95b1c;
+  --accent-soft: #fff0e8;
   --branch-blue: #3d63c9;
   --branch-violet: #8c5ce0;
   --branch-green: #4f9a3f;
@@ -27,20 +33,29 @@
   --branch-gold: #a6740a;
   --branch-cyan: #1b8fae;
   --branch-teal: #1f9483;
-  --success: #3f8f4a;
-  --danger: #c73d63;
+  --branch-indigo: #6c63d9;
+  --success: #2f8f5b;
+  --success-soft: #eaf6ef;
+  --warning: #c88719;
+  --warning-soft: #fff5de;
+  --danger: #c94747;
+  --danger-soft: #fcecec;
+  --info: #3976c8;
+  --info-soft: #edf4fc;
 }
 
 :root.dark {
-  --background: #14151f;
-  --foreground: #d8dcf0;
-  --surface: #1b1d2e;
-  --surface-sunken: #0f1019;
-  --border: #2a2c40;
-  --muted: #8a8ec2;
-  --muted-faint: #5c6088;
-  --accent: #ff9e64;
-  --accent-ink: #ff9e64;
+  --background: #111110;
+  --foreground: #f4f3ef;
+  --surface: #191917;
+  --surface-sunken: #22221f;
+  --border: #2c2b27;
+  --border-strong: #3a3934;
+  --muted: #a5a29b;
+  --muted-faint: #75726a;
+  --accent: #f47a35;
+  --accent-ink: #ff9257;
+  --accent-soft: #2e1f14;
   --branch-blue: #7aa2f7;
   --branch-violet: #bb9af7;
   --branch-green: #9ece6a;
@@ -48,8 +63,15 @@
   --branch-gold: #e0af68;
   --branch-cyan: #7dcfff;
   --branch-teal: #73daca;
-  --success: #9ece6a;
-  --danger: #f7768e;
+  --branch-indigo: #9c93f2;
+  --success: #4fbe85;
+  --success-soft: #16241d;
+  --warning: #e2a83d;
+  --warning-soft: #2a2213;
+  --danger: #e2696a;
+  --danger-soft: #2b1717;
+  --info: #6fa0e8;
+  --info-soft: #16202e;
 }
 
 @theme inline {
@@ -58,10 +80,12 @@
   --color-surface: var(--surface);
   --color-surface-sunken: var(--surface-sunken);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-muted: var(--muted);
   --color-muted-faint: var(--muted-faint);
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
   --color-branch-blue: var(--branch-blue);
   --color-branch-violet: var(--branch-violet);
   --color-branch-green: var(--branch-green);
@@ -69,8 +93,15 @@
   --color-branch-gold: var(--branch-gold);
   --color-branch-cyan: var(--branch-cyan);
   --color-branch-teal: var(--branch-teal);
+  --color-branch-indigo: var(--branch-indigo);
   --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
   --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
   --shadow-card: 0 1px 2px rgba(28,28,34,0.04), 0 8px 24px -12px rgba(28,28,34,0.10);
@@ -80,4 +111,27 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
+}
+
+/* Dashboard card/list view switch (components/dashboard-repo-list.tsx) —
+   remounted (via a `key`) on toggle so this replays each time. */
+@keyframes view-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-view-fade-in {
+  animation: view-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-view-fade-in {
+    animation: none;
+  }
 }

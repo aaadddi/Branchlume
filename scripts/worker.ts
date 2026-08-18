@@ -5,6 +5,7 @@
  * Usage: node --env-file=.env scripts/worker.ts
  */
 import { createSyncWorker } from "../src/workers/sync-worker.ts";
+import { createResyncScanWorker, scheduleResyncScan } from "../src/workers/resync-scan-worker.ts";
 
 const worker = createSyncWorker();
 
@@ -18,7 +19,20 @@ worker.on("failed", (job, err) => {
 
 console.log("[sync-worker] listening on queue 'repo-sync'");
 
+const scanWorker = createResyncScanWorker();
+
+scanWorker.on("completed", (job) => {
+  console.log(`[resync-scan] tick complete:`, job.returnvalue);
+});
+
+scanWorker.on("failed", (job, err) => {
+  console.error(`[resync-scan] tick failed:`, err);
+});
+
+await scheduleResyncScan();
+console.log("[resync-scan] listening on queue 'resync-scan', tick scheduled");
+
 process.on("SIGINT", async () => {
-  await worker.close();
+  await Promise.all([worker.close(), scanWorker.close()]);
   process.exit(0);
 });

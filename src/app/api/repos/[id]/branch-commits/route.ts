@@ -54,7 +54,7 @@ export async function GET(
     return NextResponse.json(JSON.parse(cached), { headers: { "X-Cache": "hit" } });
   }
 
-  const token = await resolveSyncToken(repo.isPrivate, userId);
+  const token = await resolveSyncToken(repo, userId);
   const octokit = getOctokit(token);
   const res = await octokit.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
     owner: repo.owner,

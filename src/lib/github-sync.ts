@@ -280,6 +280,251 @@ export async function fetchMergedPRs(
   return { events, branches };
 }
 
+export type PullRequestSnapshot = {
+  number: number;
+  title: string;
+  authorLogin: string | null;
+  state: "open" | "closed" | "merged";
+  isDraft: boolean;
+  headRefName: string;
+  baseRefName: string;
+  createdAt: Date;
+  updatedAt: Date;
+  closedAt: Date | null;
+  mergedAt: Date | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  commentCount: number;
+  reviewDecision: string | null;
+  labels: string[];
+  checkStatus: "success" | "failure" | "pending" | null;
+};
+
+type PullRequestSnapshotPage = {
+  repository: {
+    pullRequests: {
+      nodes: Array<{
+        number: number;
+        title: string;
+        state: "OPEN" | "CLOSED" | "MERGED";
+        isDraft: boolean;
+        author: { login: string } | null;
+        headRefName: string;
+        baseRefName: string;
+        createdAt: string;
+        updatedAt: string;
+        closedAt: string | null;
+        mergedAt: string | null;
+        additions: number;
+        deletions: number;
+        changedFiles: number;
+        comments: { totalCount: number };
+        reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+        labels: { nodes: Array<{ name: string }> };
+        commits: {
+          nodes: Array<{
+            commit: {
+              statusCheckRollup: { state: "EXPECTED" | "ERROR" | "FAILURE" | "PENDING" | "SUCCESS" } | null;
+            };
+          }>;
+        };
+      }>;
+    };
+  };
+};
+
+const CHECK_STATE_MAP: Record<string, "success" | "failure" | "pending"> = {
+  SUCCESS: "success",
+  ERROR: "failure",
+  FAILURE: "failure",
+  PENDING: "pending",
+  EXPECTED: "pending",
+};
+
+/**
+ * The most recently updated PRs regardless of state (open/closed/merged),
+ * with review + CI status — the data the dashboard's "needs attention" and
+ * "open PRs" views run on. A single page (newest by updated_at) rather than
+ * a full pagination walk: recency is exactly what those views care about.
+ */
+export async function fetchPullRequests(
+  octokit: Octokit,
+  owner: string,
+  name: string,
+  pageSize = 50
+): Promise<PullRequestSnapshot[]> {
+  const page: PullRequestSnapshotPage = await octokit.graphql(
+    /* GraphQL */ `
+      query ($owner: String!, $name: String!, $pageSize: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequests(
+            states: [OPEN, MERGED, CLOSED]
+            first: $pageSize
+            orderBy: { field: UPDATED_AT, direction: DESC }
+          ) {
+            nodes {
+              number
+              title
+              state
+              isDraft
+              author {
+                login
+              }
+              headRefName
+              baseRefName
+              createdAt
+              updatedAt
+              closedAt
+              mergedAt
+              additions
+              deletions
+              changedFiles
+              comments {
+                totalCount
+              }
+              reviewDecision
+              labels(first: 10) {
+                nodes {
+                  name
+                }
+              }
+              commits(last: 1) {
+                nodes {
+                  commit {
+                    statusCheckRollup {
+                      state
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    `,
+    { owner, name, pageSize }
+  );
+
+  return page.repository.pullRequests.nodes.map((pr) => {
+    const rollupState = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null;
+    return {
+      number: pr.number,
+      title: pr.title,
+      authorLogin: pr.author?.login ?? null,
+      state: pr.state.toLowerCase() as "open" | "closed" | "merged",
+      isDraft: pr.isDraft,
+      headRefName: pr.headRefName,
+      baseRefName: pr.baseRefName,
+      createdAt: new Date(pr.createdAt),
+      updatedAt: new Date(pr.updatedAt),
+      closedAt: pr.closedAt ? new Date(pr.closedAt) : null,
+      mergedAt: pr.mergedAt ? new Date(pr.mergedAt) : null,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      changedFiles: pr.changedFiles,
+      commentCount: pr.comments.totalCount,
+      reviewDecision: pr.reviewDecision,
+      labels: pr.labels.nodes.map((l) => l.name),
+      checkStatus: rollupState ? CHECK_STATE_MAP[rollupState] : null,
+    };
+  });
+}
+
+export type IssueSnapshot = {
+  number: number;
+  title: string;
+  authorLogin: string | null;
+  state: "open" | "closed";
+  labels: string[];
+  assignees: string[];
+  commentCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+  closedAt: Date | null;
+};
+
+type IssueSnapshotPage = {
+  repository: {
+    issues: {
+      nodes: Array<{
+        number: number;
+        title: string;
+        state: "OPEN" | "CLOSED";
+        author: { login: string } | null;
+        labels: { nodes: Array<{ name: string }> };
+        assignees: { nodes: Array<{ login: string }> };
+        comments: { totalCount: number };
+        createdAt: string;
+        updatedAt: string;
+        closedAt: string | null;
+      }>;
+    };
+  };
+};
+
+/**
+ * The most recently updated issues regardless of state — same "recency over
+ * completeness" tradeoff as fetchPullRequests (Phase 4, roadmap: optional,
+ * lower priority — only pulled in if Branchlume wants a foothold in
+ * project-tracking, not just Git history).
+ */
+export async function fetchIssues(
+  octokit: Octokit,
+  owner: string,
+  name: string,
+  pageSize = 50
+): Promise<IssueSnapshot[]> {
+  const page: IssueSnapshotPage = await octokit.graphql(
+    /* GraphQL */ `
+      query ($owner: String!, $name: String!, $pageSize: Int!) {
+        repository(owner: $owner, name: $name) {
+          issues(first: $pageSize, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            nodes {
+              number
+              title
+              state
+              author {
+                login
+              }
+              labels(first: 10) {
+                nodes {
+                  name
+                }
+              }
+              assignees(first: 10) {
+                nodes {
+                  login
+                }
+              }
+              comments {
+                totalCount
+              }
+              createdAt
+              updatedAt
+              closedAt
+            }
+          }
+        }
+      }
+    `,
+    { owner, name, pageSize }
+  );
+
+  return page.repository.issues.nodes.map((issue) => ({
+    number: issue.number,
+    title: issue.title,
+    authorLogin: issue.author?.login ?? null,
+    state: issue.state.toLowerCase() as "open" | "closed",
+    labels: issue.labels.nodes.map((l) => l.name),
+    assignees: issue.assignees.nodes.map((a) => a.login),
+    commentCount: issue.comments.totalCount,
+    createdAt: new Date(issue.createdAt),
+    updatedAt: new Date(issue.updatedAt),
+    closedAt: issue.closedAt ? new Date(issue.closedAt) : null,
+  }));
+}
+
 type RefsPage = {
   repository: {
     refs: {
