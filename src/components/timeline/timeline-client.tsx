@@ -97,6 +97,12 @@ const MAX_VISIBLE_BRANCHES = 15;
 // points shift (symmetrically, around the branch's true time-center) to
 // make room. See frontend_spec.md "Minimum visual footprint".
 const MIN_ARC_HALF_WIDTH = 25;
+// The show/hide threshold checks below have to agree with that same floor —
+// otherwise a branch that lived for seconds (a fast squash-merge, say)
+// computes an almost-zero raw time-width, gets hidden by the threshold
+// check, and never gets the chance to render at its actual (floored, fully
+// legible) minimum width at all.
+const MIN_ARC_WIDTH_PX = MIN_ARC_HALF_WIDTH * 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Vertical layout: lanes are assigned dynamically (see laneGeometry below)
@@ -346,7 +352,7 @@ export function TimelineClient({
             if (end < pdt0 || start > pdt1) return false;
             const overlapStart = Math.max(start, pdt0);
             const overlapEnd = Math.min(end, pdt1);
-            const widthPx = ((overlapEnd - overlapStart) / pRangeMs) * plotWidth;
+            const widthPx = Math.max(((overlapEnd - overlapStart) / pRangeMs) * plotWidth, MIN_ARC_WIDTH_PX);
             return widthPx > SHOW_THRESHOLD_PX;
           })
           .map((b) => b.name)
@@ -358,7 +364,7 @@ export function TimelineClient({
       const { start, end } = span(b);
       const overlapStart = Math.max(start, dt0);
       const overlapEnd = Math.min(end, dt1);
-      const widthPx = ((overlapEnd - overlapStart) / rangeMs) * plotWidth;
+      const widthPx = Math.max(((overlapEnd - overlapStart) / rangeMs) * plotWidth, MIN_ARC_WIDTH_PX);
       const wasVisible = previouslyVisibleNames.has(b.name);
       return wasVisible ? widthPx > HIDE_THRESHOLD_PX : widthPx > SHOW_THRESHOLD_PX;
     });
@@ -579,6 +585,44 @@ export function TimelineClient({
     setDragCurrent(null);
   }
 
+  // Scroll-to-zoom: zooms toward whatever timestamp is under the cursor,
+  // same idea as a map. Deliberately bypasses applyRange/history — this
+  // fires many times a second mid-gesture, and "back" stepping through
+  // dozens of wheel-tick snapshots would be useless; history is reserved
+  // for discrete jumps (presets, drag-select). Range-driven data refetching
+  // is already debounced (see the effect below), so this is cheap even at
+  // native wheel-event rates.
+  const WHEEL_ZOOM_STEP = 0.15;
+  const MIN_RANGE_MS = DAY_MS;
+  function onWheelZoom(e: React.WheelEvent<SVGRectElement>) {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * WIDTH;
+    const anchorMs = xInvert(x);
+
+    const curSpan = range[1].getTime() - range[0].getTime();
+    const maxSpan = fullEnd.getTime() - fullStart.getTime();
+    const factor = e.deltaY < 0 ? 1 - WHEEL_ZOOM_STEP : 1 + WHEEL_ZOOM_STEP;
+    const nextSpan = Math.min(Math.max(curSpan * factor, MIN_RANGE_MS), maxSpan);
+
+    // Keep the point under the cursor fixed while the span shrinks/grows
+    // around it, then clamp the window back inside the repo's real range.
+    const anchorRatio = curSpan === 0 ? 0.5 : (anchorMs - range[0].getTime()) / curSpan;
+    let nextStart = anchorMs - nextSpan * anchorRatio;
+    let nextEnd = nextStart + nextSpan;
+    if (nextStart < fullStart.getTime()) {
+      nextStart = fullStart.getTime();
+      nextEnd = nextStart + nextSpan;
+    }
+    if (nextEnd > fullEnd.getTime()) {
+      nextEnd = fullEnd.getTime();
+      nextStart = nextEnd - nextSpan;
+    }
+    nextStart = Math.max(nextStart, fullStart.getTime());
+
+    setRange([new Date(nextStart), new Date(nextEnd)]);
+  }
+
   async function onCommitClick(sha: string | null) {
     if (!sha) return;
     setSelected("loading");
@@ -753,9 +797,10 @@ export function TimelineClient({
         style={{ backgroundColor: palette.surface }}
       >
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[1000px] w-full select-none">
-          {/* drag-to-zoom hit area — rendered first (i.e. underneath) so
-              clicks on branches/commits/releases painted after it take
-              priority; only genuinely empty space falls through to this. */}
+          {/* drag-to-zoom + scroll-to-zoom hit area — rendered first (i.e.
+              underneath) so clicks on branches/commits/releases painted
+              after it take priority; only genuinely empty space falls
+              through to this. */}
           <rect
             x={PAD_X}
             y={16}
@@ -767,6 +812,7 @@ export function TimelineClient({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            onWheel={onWheelZoom}
           />
 
           {/* hairline month/quarter gridlines — time reference only */}
