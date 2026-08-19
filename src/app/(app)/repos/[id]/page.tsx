@@ -200,7 +200,6 @@ export default async function RepoTimeline({
         repoId={id}
         windowStart={firstEvent.timestamp.toISOString()}
         windowEnd={lastEvent.timestamp.toISOString()}
-        commitCount={commitCount}
         resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),

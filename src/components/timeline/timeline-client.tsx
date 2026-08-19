@@ -5,7 +5,6 @@ import { granularityForRange, type Granularity } from "@/lib/granularity";
 import { useIsDarkMode } from "@/lib/theme";
 import { branchArcPath } from "@/lib/topology";
 import { BranchDetailPanel } from "./branch-detail-panel";
-import { MainBranchPanel } from "./main-branch-panel";
 
 export type Bucket = {
   bucketStart: string;
@@ -183,7 +182,6 @@ export function TimelineClient({
   repoId,
   windowStart,
   windowEnd,
-  commitCount,
   resyncAction,
   initialBuckets,
   branches,
@@ -192,8 +190,6 @@ export function TimelineClient({
   repoId: string;
   windowStart: string;
   windowEnd: string;
-  /** Total commit count on the default branch — feeds MainBranchPanel, not a stat card (those moved to RepoShell's RepoSummaryCards). */
-  commitCount: number;
   /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
   resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
@@ -980,18 +976,15 @@ export function TimelineClient({
         </svg>
       </div>
 
-      {panel.type === "branch" ? (
+      {/* No default-state panel here anymore — that was MainBranchPanel,
+          a second "browse main's commits" surface duplicating the new
+          CommitsPanel below (page.tsx), just for the no-selection case.
+          Clicking a specific branch's arc still gets its own deep-dive. */}
+      {panel.type === "branch" && (
         <BranchDetailPanel
           key={panel.branch.name}
           repoId={repoId}
           branch={panel.branch}
-          onClose={() => setPanel({ type: "main" })}
-          onOpenCommit={onCommitClick}
-        />
-      ) : (
-        <MainBranchPanel
-          repoId={repoId}
-          commitCount={commitCount}
           onClose={() => setPanel({ type: "main" })}
           onOpenCommit={onCommitClick}
         />
