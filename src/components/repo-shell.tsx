@@ -4,7 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumbnail";
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
 import { RepoSyncPoller } from "@/components/repo-sync-poller";
-import { RepoSummaryCards } from "@/components/repo-summary-cards";
 import { relativeTime } from "@/lib/format";
 
 const TABS = [
@@ -15,11 +14,12 @@ const TABS = [
 ] as const;
 
 /**
- * The four cards below the tab nav are a page-wide summary (one per tab),
- * not a Timeline-specific feature — so this fetches its own data and lives
- * here rather than being prop-drilled in by all five callers (page.tsx x4
- * + the not-yet-synced early-return branch), matching how each caller
- * already independently fetches its own `topBranches` today.
+ * Per-tab counts shown right in the nav label — replaced an earlier version
+ * of this (four summary cards below the nav) that the user tried live and
+ * called "pointless," wanting just the number next to each tab heading
+ * instead. Fetched here (not prop-drilled from all five callers) for the
+ * same reason the cards were: matches how each caller already independently
+ * fetches its own `topBranches` today.
  */
 export async function RepoShell({
   repo,
@@ -39,30 +39,18 @@ export async function RepoShell({
   activeTab: (typeof TABS)[number]["key"];
   children: ReactNode;
 }) {
-  const [commitCount, lastCommit, openIssueCount, latestRelease, releaseCount, contributorCount, avatarAuthors] =
-    await Promise.all([
-      prisma.event.count({ where: { repoId: repo.id, type: { in: ["commit", "merge"] } } }),
-      prisma.event.findFirst({
-        where: { repoId: repo.id, type: { in: ["commit", "merge"] } },
-        orderBy: { timestamp: "desc" },
-        select: { timestamp: true, messageSummary: true },
-      }),
-      prisma.issue.count({ where: { repoId: repo.id, state: "open" } }),
-      prisma.event.findFirst({
-        where: { repoId: repo.id, type: "release_tag" },
-        orderBy: { timestamp: "desc" },
-        select: { timestamp: true, messageSummary: true },
-      }),
-      prisma.event.count({ where: { repoId: repo.id, type: "release_tag" } }),
-      prisma.author.count({ where: { repoId: repo.id } }),
-      // Avatar stack preview — just the first few with a known avatar, not a
-      // ranked "top contributors" query (that's the Contributors tab's job).
-      prisma.author.findMany({
-        where: { repoId: repo.id, avatarUrl: { not: null }, login: { not: null } },
-        take: 5,
-        select: { login: true, avatarUrl: true },
-      }),
-    ]);
+  const [commitCount, openIssueCount, releaseCount, contributorCount] = await Promise.all([
+    prisma.event.count({ where: { repoId: repo.id, type: { in: ["commit", "merge"] } } }),
+    prisma.issue.count({ where: { repoId: repo.id, state: "open" } }),
+    prisma.event.count({ where: { repoId: repo.id, type: "release_tag" } }),
+    prisma.author.count({ where: { repoId: repo.id } }),
+  ]);
+  const tabCounts: Record<(typeof TABS)[number]["key"], number> = {
+    timeline: commitCount,
+    changelog: releaseCount,
+    contributors: contributorCount,
+    issues: openIssueCount,
+  };
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -109,23 +97,10 @@ export async function RepoShell({
                   : "border-transparent text-muted hover:text-foreground"
               }`}
             >
-              {t.label}
+              {t.label} <span className="text-xs text-muted-faint">{tabCounts[t.key]}</span>
             </Link>
           ))}
         </nav>
-
-        <RepoSummaryCards
-          repoId={repo.id}
-          commits={{ count: commitCount, last: lastCommit }}
-          openIssueCount={openIssueCount}
-          changelog={{ latest: latestRelease, releaseCount }}
-          contributors={{
-            count: contributorCount,
-            // The query already filters login/avatarUrl not-null — Prisma's
-            // types just don't narrow on `where`, so re-assert it here.
-            avatars: avatarAuthors.filter((a): a is { login: string; avatarUrl: string } => a.login !== null),
-          }}
-        />
       </div>
       {children}
     </div>

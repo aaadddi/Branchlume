@@ -712,8 +712,8 @@ export function TimelineClient({
   return (
     <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
       {/* Overflow menu: resync, branch search, date range. The stat-card row
-          that used to share this space with it moved to RepoShell (see
-          RepoSummaryCards) — page-wide instead of Timeline-only. */}
+          that used to share this space with it moved to RepoShell's tab
+          nav (per-tab counts) — page-wide instead of Timeline-only. */}
       <div className="mb-4 flex items-start justify-end gap-3">
         <div className="relative" ref={menuRef}>
           <button
