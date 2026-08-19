@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "migrate:deploy": "prisma migrate deploy",
     "lint": "eslint",
     "worker": "node --env-file=.env scripts/worker.ts",
     "postinstall": "prisma generate"

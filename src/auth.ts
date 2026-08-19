@@ -6,6 +6,13 @@ import { prisma } from "@/lib/prisma";
 export const { handlers, auth, signIn, signOut } = NextAuth({
   adapter: PrismaAdapter(prisma),
   session: { strategy: "database" },
+  // Auth.js derives callback/redirect URLs from the incoming request's `host`
+  // header. It auto-trusts that header on platforms it recognizes (Vercel);
+  // behind any other reverse proxy — Railway, Fly, nginx — it doesn't, and
+  // every OAuth callback fails with an opaque UntrustedHost error. Safe here
+  // because the app is only ever reached through the platform's proxy, which
+  // sets `host` itself rather than passing through a client-supplied value.
+  trustHost: true,
   providers: [
     GitHub({
       clientId: process.env.AUTH_GITHUB_ID,
