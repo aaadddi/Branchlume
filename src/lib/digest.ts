@@ -98,15 +98,15 @@ Your job is comprehension, not review. Rules:
 - Plain language. No marketing tone, no praise, no filler.
 - Put every commit into exactly one narrative, or account for it in minorNote.`;
 
-type CommitRow = {
+/** Minimal shape buildPrompt needs — Event rows and RangeDiff.commits both normalize to this. */
+type PromptCommit = {
   sha: string | null;
   messageSummary: string | null;
   authorLogin: string | null;
   timestamp: Date;
-  parentShas: string[];
 };
 
-function buildPrompt(repoFullName: string, commits: CommitRow[], diffText: string): string {
+function buildPrompt(repoFullName: string, commits: PromptCommit[], diffText: string): string {
   const commitList = commits
     .map((c) => `${c.sha} | ${c.timestamp.toISOString()} | ${c.authorLogin ?? "unknown"} | ${c.messageSummary ?? ""}`)
     .join("\n");
@@ -125,6 +125,85 @@ ${diffText}`;
 /** Stable across re-runs: identical inputs must produce an identical hash so the Insight unique key can dedupe them. */
 function hashInput(prompt: string): string {
   return createHash("sha256").update(prompt).digest("hex");
+}
+
+/**
+ * Shared by both digest paths (time-windowed and per-branch): risk-flag the
+ * diff, build the prompt, reuse a cached Insight or pay for a fresh one, and
+ * write the result onto an already-created Digest row. The two callers differ
+ * only in how they arrive at a commit list, a base/head range, and a Digest
+ * row identity — everything after that is identical.
+ */
+async function runDigestPipeline(params: {
+  repo: { id: string; owner: string; name: string; installationId: string | null };
+  digestId: string;
+  commits: PromptCommit[];
+  baseSha: string;
+  headSha: string;
+  windowStart: Date;
+  windowEnd: Date;
+}): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[] }> {
+  const { repo, digestId, commits, baseSha, headSha, windowStart, windowEnd } = params;
+
+  const token = await resolveSyncToken(repo);
+  if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
+
+  const diff = await fetchRangeDiff(getOctokit(token), repo.owner, repo.name, baseSha, headSha);
+  // Deterministic, computed on the diff already in memory — no extra GitHub
+  // call, no LLM call, so this runs unconditionally rather than being its own
+  // opt-in or its own cache entry.
+  const riskFlags = detectRiskSignals(diff);
+  const prompt = buildPrompt(`${repo.owner}/${repo.name}`, commits, renderDiffForPrompt(diff));
+  const inputHash = hashInput(prompt);
+
+  const existing = await prisma.insight.findUnique({
+    where: {
+      repoId_subjectType_subjectKey_kind_promptVersion: {
+        repoId: repo.id,
+        subjectType: "window",
+        subjectKey: inputHash,
+        kind: "digest",
+        promptVersion: DIGEST_PROMPT_VERSION,
+      },
+    },
+  });
+
+  let insightId: string;
+  if (existing) {
+    insightId = existing.id;
+  } else {
+    const result = await generateJson<DigestBody>({
+      prompt,
+      schema: RESPONSE_SCHEMA,
+      systemInstruction: SYSTEM_INSTRUCTION,
+    });
+    const created = await prisma.insight.create({
+      data: {
+        repoId: repo.id,
+        subjectType: "window",
+        subjectKey: inputHash,
+        kind: "digest",
+        promptVersion: DIGEST_PROMPT_VERSION,
+        model: result.model,
+        inputHash,
+        body: result.data as object,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+      },
+    });
+    insightId = created.id;
+    console.log(
+      `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
+        `${commits.length} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
+    );
+  }
+
+  await prisma.digest.update({
+    where: { id: digestId },
+    data: { status: "ready", insightId, commitCount: commits.length, error: null, riskFlags: riskFlags as object },
+  });
+
+  return { digestId, status: "ready", riskFlags };
 }
 
 /**
@@ -185,8 +264,8 @@ export async function generateDigestForWindow(
   }
 
   const digest = await prisma.digest.upsert({
-    where: { repoId_windowStart_windowEnd: { repoId, windowStart, windowEnd } },
-    create: { repoId, windowStart, windowEnd, status: "pending" },
+    where: { repoId_branch_windowStart_windowEnd: { repoId, branch: "", windowStart, windowEnd } },
+    create: { repoId, branch: "", windowStart, windowEnd, status: "pending" },
     update: { status: "pending", error: null },
   });
 
@@ -215,63 +294,81 @@ export async function generateDigestForWindow(
     throw new DigestError("cannot resolve a commit range for this window (missing parent or head sha)");
   }
 
+  return runDigestPipeline({ repo, digestId: digest.id, commits, baseSha, headSha, windowStart, windowEnd });
+}
+
+/**
+ * A single branch's whole base->head diff — "what did this feature branch
+ * actually do," independent of any time period. A feature branch is a
+ * bounded unit of work, not a recency question, so unlike the window digest
+ * above this never looks at Event rows (which only ever cover the default
+ * branch anyway — see README) and instead reads the materialized Branch
+ * row's own baseSha/headSha directly.
+ *
+ * windowEnd is the head commit's own timestamp, not "now" — that's what
+ * keeps the Digest row's identity (and therefore its cache) stable for as
+ * long as the branch hasn't moved. A new commit changes headSha, which
+ * changes this timestamp, which is exactly when a re-generate *should* miss
+ * the cache.
+ */
+export async function generateBranchDigest(
+  repoId: string,
+  branchName: string
+): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
+  const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
+  if (!repo.aiEnabled) {
+    throw new DigestError(`AI is not enabled for ${repo.owner}/${repo.name}`);
+  }
+
+  const branch = await prisma.branch.findUnique({ where: { repoId_name: { repoId, name: branchName } } });
+  if (!branch) throw new DigestError(`branch ${branchName} not found`);
+  if (!branch.baseSha || !branch.headSha) {
+    throw new DigestError(`branch ${branchName} has no materialized base/head — nothing to diff`);
+  }
+
   const token = await resolveSyncToken(repo);
   if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
 
-  const diff = await fetchRangeDiff(getOctokit(token), repo.owner, repo.name, baseSha, headSha);
-  // Deterministic, computed on the diff already in memory — no extra GitHub
-  // call, no LLM call, so this runs unconditionally rather than being its own
-  // opt-in or its own cache entry.
-  const riskFlags = detectRiskSignals(diff);
-  const prompt = buildPrompt(`${repo.owner}/${repo.name}`, commits, renderDiffForPrompt(diff));
-  const inputHash = hashInput(prompt);
-
-  const existing = await prisma.insight.findUnique({
-    where: {
-      repoId_subjectType_subjectKey_kind_promptVersion: {
-        repoId,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-      },
-    },
-  });
-
-  let insightId: string;
-  if (existing) {
-    insightId = existing.id;
-  } else {
-    const result = await generateJson<DigestBody>({
-      prompt,
-      schema: RESPONSE_SCHEMA,
-      systemInstruction: SYSTEM_INSTRUCTION,
-    });
-    const created = await prisma.insight.create({
-      data: {
-        repoId,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-        model: result.model,
-        inputHash,
-        body: result.data as object,
-        tokensIn: result.tokensIn,
-        tokensOut: result.tokensOut,
-      },
-    });
-    insightId = created.id;
-    console.log(
-      `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
-        `${commits.length} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
-    );
+  // Fetched once, ahead of the shared pipeline (which normally does its own
+  // fetch), specifically to read the head commit's timestamp for windowEnd
+  // before the Digest row can even be created — same compare call the
+  // pipeline would make anyway, so no extra request.
+  const diff = await fetchRangeDiff(getOctokit(token), repo.owner, repo.name, branch.baseSha, branch.headSha);
+  if (diff.commits.length === 0) {
+    throw new DigestError(`branch ${branchName} has no commits in its base...head range`);
   }
 
-  await prisma.digest.update({
-    where: { id: digest.id },
-    data: { status: "ready", insightId, commitCount: commits.length, error: null, riskFlags: riskFlags as object },
+  // Both ends read off the diff's own commit timestamps (GitHub's
+  // oldest-first order), not branch.createdAt — that field is Branchlume's
+  // own sync bookkeeping, not a git timestamp, and can land after a commit's
+  // real authored date (e.g. a repo whose full history was backfilled in one
+  // burst, where every branch's createdAt clusters within minutes regardless
+  // of the branch's actual git history span). Mixing clocks produced an
+  // inverted window during verification — windowEnd earlier than
+  // windowStart — so both sides now come from the same source.
+  const windowStart = diff.commits[0].timestamp;
+  const windowEnd = diff.commits[diff.commits.length - 1].timestamp;
+
+  const digest = await prisma.digest.upsert({
+    where: { repoId_branch_windowStart_windowEnd: { repoId, branch: branchName, windowStart, windowEnd } },
+    create: { repoId, branch: branchName, windowStart, windowEnd, status: "pending" },
+    update: { status: "pending", error: null },
   });
 
-  return { digestId: digest.id, status: "ready", riskFlags };
+  const commits: PromptCommit[] = diff.commits.map((c) => ({
+    sha: c.sha,
+    messageSummary: c.message,
+    authorLogin: c.authorLogin,
+    timestamp: c.timestamp,
+  }));
+
+  return runDigestPipeline({
+    repo,
+    digestId: digest.id,
+    commits,
+    baseSha: branch.baseSha,
+    headSha: branch.headSha,
+    windowStart,
+    windowEnd,
+  });
 }

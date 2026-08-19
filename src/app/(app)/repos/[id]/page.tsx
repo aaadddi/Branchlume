@@ -8,8 +8,9 @@ import { ContributorsPanel } from "@/components/timeline/contributors-panel";
 import { IssuesPanel } from "@/components/timeline/issues-panel";
 import { RepoShell } from "@/components/repo-shell";
 import { DigestWidget } from "@/components/dashboard/digest-widget";
-import { getDigestsForUser } from "@/lib/digest-queries";
-import { enqueueDigest } from "@/lib/queue";
+import { BranchDigestPicker } from "@/components/dashboard/branch-digest-picker";
+import { getDigestsForUser, getDigestableBranches, getBranchDigest } from "@/lib/digest-queries";
+import { enqueueDigest, enqueueBranchDigest } from "@/lib/queue";
 import { digestWindow, isDigestPeriod, type DigestPeriod } from "@/lib/digest";
 import { revalidatePath } from "next/cache";
 
@@ -42,9 +43,14 @@ async function generateRepoDigestAction(formData: FormData) {
   if (!repo || !repo.aiEnabled) return;
   if (!(await userCanReadRepo(repo, session.user.id))) return;
 
-  const rawPeriod = formData.get("period") as string | null;
-  const { windowStart, windowEnd } = digestWindow(isDigestPeriod(rawPeriod ?? undefined) ? (rawPeriod as DigestPeriod) : "24h");
-  await enqueueDigest(repoId, windowStart, windowEnd);
+  const branch = formData.get("branch") as string | null;
+  if (branch) {
+    await enqueueBranchDigest(repoId, branch);
+  } else {
+    const rawPeriod = formData.get("period") as string | null;
+    const { windowStart, windowEnd } = digestWindow(isDigestPeriod(rawPeriod ?? undefined) ? (rawPeriod as DigestPeriod) : "24h");
+    await enqueueDigest(repoId, windowStart, windowEnd);
+  }
   revalidatePath(`/repos/${repoId}`);
 }
 
@@ -64,10 +70,16 @@ export default async function RepoTimeline({
   const digestPeriod: DigestPeriod = isDigestPeriod(typeof sp.digest === "string" ? sp.digest : undefined)
     ? (sp.digest as DigestPeriod)
     : "24h";
-  const repoDigest =
-    repo.aiEnabled && userId
-      ? (await getDigestsForUser(userId, digestPeriod)).find((d) => d.repoId === id)
-      : undefined;
+  const selectedBranch = typeof sp.branch === "string" ? sp.branch : null;
+
+  const [digestableBranches, repoDigest] = repo.aiEnabled && userId
+    ? await Promise.all([
+        getDigestableBranches(id),
+        selectedBranch
+          ? getBranchDigest(id, selectedBranch)
+          : (await getDigestsForUser(userId, digestPeriod)).find((d) => d.repoId === id),
+      ])
+    : [[], undefined];
 
   const [commitCount, firstEvent, lastEvent] = await Promise.all([
     prisma.event.count({ where: { repoId: id, type: { in: ["commit", "merge"] } } }),
@@ -287,7 +299,13 @@ export default async function RepoTimeline({
       <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
         {repoDigest && (
           <div className="mb-4">
-            <DigestWidget digests={[repoDigest]} generateAction={generateRepoDigestAction} period={digestPeriod} />
+            <DigestWidget
+              digests={[repoDigest]}
+              generateAction={generateRepoDigestAction}
+              period={digestPeriod}
+              basePath={`/repos/${id}`}
+              branchPicker={<BranchDigestPicker branches={digestableBranches} selected={selectedBranch} />}
+            />
           </div>
         )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

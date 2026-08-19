@@ -162,12 +162,15 @@ if (process.env.NODE_ENV !== "production")
 
 // --- Insight generation (ROADMAP.md R1) ---
 
-export type InsightJobData = {
-  repoId: string;
-  /** ISO strings, not Dates — BullMQ round-trips job data through JSON. */
-  windowStart: string;
-  windowEnd: string;
-};
+export type InsightJobData =
+  | {
+      kind: "window";
+      repoId: string;
+      /** ISO strings, not Dates — BullMQ round-trips job data through JSON. */
+      windowStart: string;
+      windowEnd: string;
+    }
+  | { kind: "branch"; repoId: string; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -210,26 +213,30 @@ export function insightJobId(repoId: string, windowStart: string, windowEnd: str
   return `${repoId}-${windowStart}-${windowEnd}`.replace(/[:.]/g, "");
 }
 
-export async function enqueueDigest(
-  repoId: string,
-  windowStart: Date,
-  windowEnd: Date
-): Promise<{ enqueued: boolean }> {
-  const startIso = windowStart.toISOString();
-  const endIso = windowEnd.toISOString();
-  const jobId = insightJobId(repoId, startIso, endIso);
+/** Same dedup shape as insightJobId, keyed by branch instead of a window — repeated clicks on "Generate" for the same branch collapse into one job. */
+export function branchInsightJobId(repoId: string, branch: string): string {
+  return `${repoId}-branch-${branch}`.replace(/[:./]/g, "-");
+}
 
-  // A completed/failed job keeps its id (removeOnComplete only caps history
-  // length), so without clearing it first one past failure would permanently
-  // block every future regeneration of that window — the same trap
-  // enqueueRepoSync documents.
+/** Shared by both enqueue functions below — same completed/failed-job trap enqueueRepoSync documents, so both need the same guard. */
+async function enqueueInsightJob(jobId: string, data: InsightJobData): Promise<{ enqueued: boolean }> {
   const existing = await insightQueue.getJob(jobId);
   if (existing) {
     const state = await existing.getState();
     if (["completed", "failed"].includes(state)) await existing.remove();
     else return { enqueued: false }; // already queued or running
   }
-
-  await insightQueue.add(INSIGHT_QUEUE, { repoId, windowStart: startIso, windowEnd: endIso }, { jobId });
+  await insightQueue.add(INSIGHT_QUEUE, data, { jobId });
   return { enqueued: true };
+}
+
+export async function enqueueDigest(repoId: string, windowStart: Date, windowEnd: Date): Promise<{ enqueued: boolean }> {
+  const windowStartIso = windowStart.toISOString();
+  const windowEndIso = windowEnd.toISOString();
+  const jobId = insightJobId(repoId, windowStartIso, windowEndIso);
+  return enqueueInsightJob(jobId, { kind: "window", repoId, windowStart: windowStartIso, windowEnd: windowEndIso });
+}
+
+export async function enqueueBranchDigest(repoId: string, branch: string): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchInsightJobId(repoId, branch), { kind: "branch", repoId, branch });
 }

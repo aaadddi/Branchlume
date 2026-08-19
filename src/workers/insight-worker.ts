@@ -2,12 +2,10 @@ import { Worker, UnrecoverableError, type Job } from "bullmq";
 import { createRedisConnection } from "../lib/redis.ts";
 import { prisma } from "../lib/prisma.ts";
 import { INSIGHT_QUEUE, type InsightJobData } from "../lib/queue.ts";
-import { generateDigestForWindow, DigestError } from "../lib/digest.ts";
+import { generateDigestForWindow, generateBranchDigest, DigestError } from "../lib/digest.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
 async function processInsight(job: Job<InsightJobData>) {
-  const { repoId, windowStart, windowEnd } = job.data;
-
   // No key means AI is switched off for this deployment, not that this job is
   // broken — fail it terminally rather than burning retries against a
   // condition no backoff can change.
@@ -16,15 +14,22 @@ async function processInsight(job: Job<InsightJobData>) {
   }
 
   try {
-    return await generateDigestForWindow(repoId, new Date(windowStart), new Date(windowEnd));
+    return job.data.kind === "window"
+      ? await generateDigestForWindow(job.data.repoId, new Date(job.data.windowStart), new Date(job.data.windowEnd))
+      : await generateBranchDigest(job.data.repoId, job.data.branch);
   } catch (err) {
-    // Record the failure on the Digest row so the dashboard can say what went
-    // wrong instead of showing a card stuck on "generating" forever.
+    // Record the failure on the Digest row so the UI can say what went wrong
+    // instead of showing a card stuck on "generating" forever. Matched by
+    // status=pending rather than an exact window/branch key: generateBranchDigest
+    // derives windowEnd from the head commit, which this catch block has no
+    // way to know if the failure happened before that was ever computed — the
+    // row it created (status still "pending") is still the right one to flag.
+    const where =
+      job.data.kind === "window"
+        ? { repoId: job.data.repoId, branch: "", windowStart: new Date(job.data.windowStart), windowEnd: new Date(job.data.windowEnd) }
+        : { repoId: job.data.repoId, branch: job.data.branch, status: "pending" as const };
     await prisma.digest
-      .updateMany({
-        where: { repoId, windowStart: new Date(windowStart), windowEnd: new Date(windowEnd) },
-        data: { status: "failed", error: (err as Error).message.slice(0, 500) },
-      })
+      .updateMany({ where, data: { status: "failed", error: (err as Error).message.slice(0, 500) } })
       .catch(() => {});
 
     // A DigestError is a stated precondition failing (AI disabled for the

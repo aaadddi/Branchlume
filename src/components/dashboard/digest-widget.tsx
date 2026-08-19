@@ -30,15 +30,22 @@ function Chevron() {
 }
 
 function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAction: (formData: FormData) => void }) {
+  const scope = digest.branch ? `branch summary` : DIGEST_PERIOD_LABELS[digest.period];
+
   return (
     <div className="border-t border-border py-4 first:border-t-0 first:pt-1">
       <div className="mb-2 flex items-center justify-between gap-3">
         <Link href={`/repos/${digest.repoId}`} className="truncate font-mono text-xs text-muted-faint hover:text-accent">
           {digest.owner}/{digest.name}
+          {digest.branch && <span className="text-foreground"> @ {digest.branch}</span>}
         </Link>
         <form action={generateAction}>
           <input type="hidden" name="repoId" value={digest.repoId} />
-          <input type="hidden" name="period" value={digest.period} />
+          {digest.branch ? (
+            <input type="hidden" name="branch" value={digest.branch} />
+          ) : (
+            <input type="hidden" name="period" value={digest.period} />
+          )}
           <button
             type="submit"
             className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-[11px] text-muted hover:border-accent hover:text-accent-ink dark:hover:text-accent"
@@ -49,10 +56,12 @@ function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAc
       </div>
 
       {digest.status === "pending" && (
-        <p className="text-sm text-muted-faint">No digest for this window yet — generating one runs in the background.</p>
+        <p className="text-sm text-muted-faint">No digest for this {digest.branch ? "branch" : "window"} yet — generating one runs in the background.</p>
       )}
       {digest.status === "empty" && (
-        <p className="text-sm text-muted-faint">Nothing landed in the last {DIGEST_PERIOD_LABELS[digest.period]}.</p>
+        <p className="text-sm text-muted-faint">
+          {digest.branch ? "This branch has no commits to summarize." : `Nothing landed in the last ${DIGEST_PERIOD_LABELS[digest.period]}.`}
+        </p>
       )}
       {digest.status === "failed" && (
         <p className="text-sm text-danger">Couldn&rsquo;t generate this digest{digest.error ? `: ${digest.error}` : "."}</p>
@@ -63,7 +72,7 @@ function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAc
           <p className="text-sm font-medium leading-snug text-foreground">{digest.body.headline}</p>
           <p className="mt-0.5 text-xs text-muted-faint">
             {digest.commitCount} commit{digest.commitCount === 1 ? "" : "s"} · {digest.body.narratives.length} topic
-            {digest.body.narratives.length === 1 ? "" : "s"} · {DIGEST_PERIOD_LABELS[digest.period]}
+            {digest.body.narratives.length === 1 ? "" : "s"} · {scope}
           </p>
 
           {/* Topics collapsed to one line each. The point of this widget is to
@@ -104,13 +113,13 @@ function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAc
   );
 }
 
-function PeriodTabs({ period }: { period: DigestPeriod }) {
+function PeriodTabs({ period, basePath }: { period: DigestPeriod; basePath: string }) {
   return (
     <div className="flex gap-0.5 rounded-lg border border-border p-0.5">
       {DIGEST_PERIODS.map((p) => (
         <Link
           key={p}
-          href={`/dashboard?digest=${p}`}
+          href={`${basePath}?digest=${p}`}
           scroll={false}
           className={`rounded-md px-2 py-1 text-[11px] font-medium ${
             p === period ? "bg-surface-sunken text-foreground" : "text-muted-faint hover:text-muted"
@@ -127,17 +136,32 @@ export function DigestWidget({
   digests,
   generateAction,
   period,
+  basePath = "/dashboard",
+  branchPicker,
 }: {
   digests: DigestCard[];
   generateAction: (formData: FormData) => void;
   period: DigestPeriod;
+  /** Where PeriodTabs links back to — defaults to the dashboard; the repo page passes its own path. */
+  basePath?: string;
+  /** Repo-page only: a <select> for switching between the repo-wide digest and a specific branch's summary. */
+  branchPicker?: React.ReactNode;
 }) {
+  // A branch-scoped card has no "period" — time windows don't apply to a
+  // fixed base->head diff, so the tabs would just be confusing dead controls.
+  const showPeriodTabs = !branchPicker || !digests.some((d) => d.branch);
+
   return (
     <WidgetCard
-      title="While you were away"
+      title={digests.find((d) => d.branch)?.branch ? "Branch summary" : "While you were away"}
       color="var(--branch-violet)"
       icon={<DigestIcon />}
-      action={<PeriodTabs period={period} />}
+      action={
+        <div className="flex items-center gap-2">
+          {branchPicker}
+          {showPeriodTabs && <PeriodTabs period={period} basePath={basePath} />}
+        </div>
+      }
     >
       {digests.length === 0 ? (
         <p className="py-2 text-sm text-muted-faint">
@@ -148,7 +172,7 @@ export function DigestWidget({
           .
         </p>
       ) : (
-        digests.map((d) => <RepoDigest key={d.repoId} digest={d} generateAction={generateAction} />)
+        digests.map((d) => <RepoDigest key={`${d.repoId}-${d.branch ?? ""}`} digest={d} generateAction={generateAction} />)
       )}
     </WidgetCard>
   );

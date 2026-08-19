@@ -335,6 +335,18 @@ model Digest {
   id          String       @id @default(uuid())
   repoId      String       @map("repo_id")
   repo        Repo         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  // "" = the repo-wide, time-windowed digest (R1: "while you were away").
+  // A branch name = that branch's whole base->head diff, independent of any
+  // time period — a feature branch is a bounded unit of work, not a recency
+  // question. windowStart/windowEnd still apply: start is the branch's
+  // creation time, end is its head commit's own timestamp (not "now"), so
+  // the pair stays stable — and the unique key below still dedupes/caches
+  // correctly — for as long as the branch hasn't moved.
+  // NOT a nullable column deliberately: Postgres treats NULL as distinct
+  // from NULL in a unique index, so a nullable discriminator here would
+  // silently stop enforcing uniqueness for every repo-wide digest — an
+  // empty string is a real, comparable value and doesn't have that trap.
+  branch      String       @default("")
   windowStart DateTime     @map("window_start")
   windowEnd   DateTime     @map("window_end")
   status      DigestStatus @default(pending)
@@ -351,7 +363,7 @@ model Digest {
   riskFlags   Json?        @map("risk_flags")
   createdAt   DateTime     @default(now()) @map("created_at")
 
-  @@unique([repoId, windowStart, windowEnd])
+  @@unique([repoId, branch, windowStart, windowEnd])
   @@index([repoId, windowEnd])
   @@map("digests")
 }

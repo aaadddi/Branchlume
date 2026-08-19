@@ -26,6 +26,14 @@ export type RangeDiff = {
   totalDeletions: number;
   /** True when the byte budget ran out — the model is told so it doesn't over-claim completeness. */
   truncated: boolean;
+  /**
+   * Commit list from the same compare response, oldest-first (GitHub's own
+   * order). Populated alongside `files` at zero extra request cost — the
+   * compare API returns both in one call. Only the digest's branch-summary
+   * path reads this; the time-windowed path already has its own commit list
+   * from synced Event rows and would otherwise just duplicate it.
+   */
+  commits: Array<{ sha: string; message: string; authorLogin: string | null; timestamp: Date }>;
 };
 
 // Never worth sending to a model: enormous, generated, and semantically
@@ -94,7 +102,7 @@ export function filterFiles(
     files.push({ ...base, patch: f.patch });
   }
 
-  return { files, totalAdditions, totalDeletions, truncated };
+  return { files, totalAdditions, totalDeletions, truncated, commits: [] };
 }
 
 const cacheKey = (owner: string, name: string, base: string, head: string) =>
@@ -119,7 +127,7 @@ export async function fetchRangeDiff(
 ): Promise<RangeDiff> {
   const key = cacheKey(owner, name, baseSha, headSha);
   const cached = await redis.get(key);
-  if (cached) return JSON.parse(cached) as RangeDiff;
+  if (cached) return reviveDiff(JSON.parse(cached) as RangeDiff);
 
   const res = await octokit.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
     owner,
@@ -127,12 +135,31 @@ export async function fetchRangeDiff(
     basehead: `${baseSha}...${headSha}`,
   });
 
-  const data = res.data as { files?: Array<{ filename: string; status?: string; additions?: number; deletions?: number; patch?: string }> };
+  const data = res.data as {
+    files?: Array<{ filename: string; status?: string; additions?: number; deletions?: number; patch?: string }>;
+    commits?: Array<{
+      sha: string;
+      commit: { message: string; author: { date: string } | null };
+      author: { login: string } | null;
+    }>;
+  };
   const diff = filterFiles(data.files ?? []);
+  diff.commits = (data.commits ?? []).map((c) => ({
+    sha: c.sha,
+    // First line only — mirrors messageSummary's headline-only convention elsewhere (Event.messageSummary).
+    message: c.commit.message.split("\n")[0],
+    authorLogin: c.author?.login ?? null,
+    timestamp: new Date(c.commit.author?.date ?? Date.now()),
+  }));
 
   // No TTL: a fixed sha...sha range can never produce a different answer.
   await redis.set(key, JSON.stringify(diff));
   return diff;
+}
+
+/** Redis round-trips Dates as strings — cached reads need this to match a fresh fetch's shape. */
+function reviveDiff(raw: RangeDiff): RangeDiff {
+  return { ...raw, commits: raw.commits.map((c) => ({ ...c, timestamp: new Date(c.timestamp) })) };
 }
 
 /**
