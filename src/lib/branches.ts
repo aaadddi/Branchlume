@@ -66,37 +66,41 @@ export function colorIndexForBranch(name: string): number {
   return hash % BRANCH_PALETTE_SIZE;
 }
 
+/** Batched into one transaction rather than one round-trip per branch. */
 export async function upsertBranches(repoId: string, branches: BranchSpine[]) {
+  if (branches.length === 0) return;
   const now = new Date();
-  for (const b of branches) {
-    const significanceScore = computeSignificanceScore(b, now);
-    const colorIndex = colorIndexForBranch(b.name);
-    await prisma.branch.upsert({
-      where: { repoId_name: { repoId, name: b.name } },
-      create: {
-        repoId,
-        name: b.name,
-        baseSha: b.baseSha,
-        baseRefName: b.baseRefName,
-        headSha: b.headSha,
-        createdAt: b.createdAt,
-        mergedAt: b.mergedAt,
-        commitCount: b.commitCount,
-        uniqueAuthors: b.uniqueAuthors,
-        significanceScore,
-        colorIndex,
-      },
-      update: {
-        baseSha: b.baseSha,
-        baseRefName: b.baseRefName,
-        headSha: b.headSha,
-        createdAt: b.createdAt,
-        mergedAt: b.mergedAt,
-        commitCount: b.commitCount,
-        uniqueAuthors: b.uniqueAuthors,
-        significanceScore,
-        colorIndex,
-      },
-    });
-  }
+  await prisma.$transaction(
+    branches.map((b) => {
+      const significanceScore = computeSignificanceScore(b, now);
+      const colorIndex = colorIndexForBranch(b.name);
+      return prisma.branch.upsert({
+        where: { repoId_name: { repoId, name: b.name } },
+        create: {
+          repoId,
+          name: b.name,
+          baseSha: b.baseSha,
+          baseRefName: b.baseRefName,
+          headSha: b.headSha,
+          createdAt: b.createdAt,
+          mergedAt: b.mergedAt,
+          commitCount: b.commitCount,
+          uniqueAuthors: b.uniqueAuthors,
+          significanceScore,
+          colorIndex,
+        },
+        update: {
+          baseSha: b.baseSha,
+          baseRefName: b.baseRefName,
+          headSha: b.headSha,
+          createdAt: b.createdAt,
+          mergedAt: b.mergedAt,
+          commitCount: b.commitCount,
+          uniqueAuthors: b.uniqueAuthors,
+          significanceScore,
+          colorIndex,
+        },
+      });
+    })
+  );
 }
