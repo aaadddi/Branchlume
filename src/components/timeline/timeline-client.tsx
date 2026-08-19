@@ -280,6 +280,14 @@ export function TimelineClient({
   // gap under the chart.
   const [panel, setPanel] = useState<PanelState>({ type: "main" });
 
+  // Which branch CommitsPanel's own chip/dropdown has picked, independent
+  // of `panel` — picking one there stays a lightweight "just show its
+  // commits" view (no swap to the bigger BranchDetailPanel, unlike an arc
+  // click), but should still highlight that branch's arc in the chart. See
+  // the `lanes` useMemo below, which folds this into isSelected/dimAll
+  // alongside `panel`.
+  const [commitsPanelBranch, setCommitsPanelBranch] = useState(defaultBranchLabel);
+
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragCurrent, setDragCurrent] = useState<number | null>(null);
 
@@ -499,11 +507,13 @@ export function TimelineClient({
       const plateauEnd = Math.max(plateauStart, xEnd - rise);
       const peakX = (plateauStart + plateauEnd) / 2;
       const labelY = dir === -1 ? yPlateau - 20 : yPlateau + 14;
-      // Focus-dim only applies when a specific branch is selected — the
-      // "main" panel being open (including the default state) shouldn't
-      // wash out every branch lane on first load.
-      const isSelected = panel.type === "branch" && panel.branch.name === b.name;
-      const dimAll = panel.type === "branch";
+      // Focus-dim applies both for an arc click (panel.type "branch") and
+      // for CommitsPanel's own chip/dropdown selection — the "main" panel
+      // with nothing picked in either place shouldn't wash out every
+      // branch lane on first load.
+      const highlightedName = panel.type === "branch" ? panel.branch.name : commitsPanelBranch;
+      const dimAll = panel.type === "branch" || commitsPanelBranch !== defaultBranchLabel;
+      const isSelected = dimAll && highlightedName === b.name;
       const color = dimAll && !isSelected ? palette.dim : palette.branch[b.colorIndex % palette.branch.length];
       const textColor = dimAll && !isSelected ? palette.dimText : palette.branch[b.colorIndex % palette.branch.length];
       return {
@@ -524,7 +534,7 @@ export function TimelineClient({
         uniqueAuthors: b.uniqueAuthors,
       };
     });
-  }, [laneGeometry, panel, palette]);
+  }, [laneGeometry, panel, palette, commitsPanelBranch, defaultBranchLabel]);
 
   // Cluster overflow/hidden branches into "+N" badges by their on-screen midpoint.
   const hiddenClusters = useMemo(() => {
@@ -846,9 +856,16 @@ export function TimelineClient({
               x2={WIDTH - PAD_X}
               y2={MAIN_Y}
               stroke={palette.main}
-              strokeWidth={panel.type === "main" ? 2.5 : 1.75}
+              strokeWidth={panel.type === "main" && commitsPanelBranch === defaultBranchLabel ? 2.5 : 1.75}
             />
-            <text x={WIDTH - PAD_X + 8} y={MAIN_Y + 4} fontSize={12} fill={palette.main} fontFamily="ui-monospace, monospace" fontWeight={panel.type === "main" ? 700 : 400}>
+            <text
+              x={WIDTH - PAD_X + 8}
+              y={MAIN_Y + 4}
+              fontSize={12}
+              fill={palette.main}
+              fontFamily="ui-monospace, monospace"
+              fontWeight={panel.type === "main" && commitsPanelBranch === defaultBranchLabel ? 700 : 400}
+            >
               main
             </text>
           </g>
@@ -991,6 +1008,8 @@ export function TimelineClient({
               mainCommits={mainCommits}
               otherBranches={commitBranchTabs}
               moreBranches={moreBranches}
+              selected={commitsPanelBranch}
+              onSelect={setCommitsPanelBranch}
             />
           )}
         </div>

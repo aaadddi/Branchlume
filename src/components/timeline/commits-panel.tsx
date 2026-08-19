@@ -53,6 +53,8 @@ export function CommitsPanel({
   mainCommits,
   otherBranches,
   moreBranches,
+  selected,
+  onSelect,
 }: {
   repoId: string;
   owner: string;
@@ -62,8 +64,11 @@ export function CommitsPanel({
   otherBranches: string[];
   /** Every branch not already shown as a chip — the dropdown next to them. */
   moreBranches: string[];
+  /** Controlled by the parent (TimelineClient) rather than owned locally —
+   * it also drives highlighting that branch's arc in the chart above. */
+  selected: string;
+  onSelect: (branch: string) => void;
 }) {
-  const [selected, setSelected] = useState<string>(defaultBranchLabel);
   // Absence of a key means "not fetched yet" — rendered as loading below.
   // No separate "loading" placeholder value: writing one synchronously at
   // the top of the effect (before the fetch even starts) is exactly the
@@ -126,7 +131,7 @@ export function CommitsPanel({
       {(otherBranches.length > 0 || moreBranches.length > 0) && (
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => setSelected(defaultBranchLabel)}
+            onClick={() => onSelect(defaultBranchLabel)}
             className={`rounded-full border px-2.5 py-1 font-mono text-[11px] ${
               selected === defaultBranchLabel
                 ? "border-accent bg-accent/10 text-accent-ink dark:text-accent"
@@ -138,7 +143,7 @@ export function CommitsPanel({
           {otherBranches.map((name) => (
             <button
               key={name}
-              onClick={() => setSelected(name)}
+              onClick={() => onSelect(name)}
               className={`rounded-full border px-2.5 py-1 font-mono text-[11px] ${
                 selected === name
                   ? "border-accent bg-accent/10 text-accent-ink dark:text-accent"
@@ -156,7 +161,7 @@ export function CommitsPanel({
               // its commits load.
               value={moreBranches.includes(selected) ? selected : ""}
               onChange={(e) => {
-                if (e.target.value) setSelected(e.target.value);
+                if (e.target.value) onSelect(e.target.value);
               }}
               className="rounded-full border border-border bg-transparent px-2.5 py-1 font-mono text-[11px] text-muted outline-none hover:border-accent focus:border-accent"
             >
