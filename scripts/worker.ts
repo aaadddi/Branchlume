@@ -4,8 +4,11 @@
  *
  * Usage: node --env-file=.env scripts/worker.ts
  */
+import { assertRequiredEnv } from "../src/lib/env-check.ts";
 import { createSyncWorker } from "../src/workers/sync-worker.ts";
 import { createResyncScanWorker, scheduleResyncScan } from "../src/workers/resync-scan-worker.ts";
+
+assertRequiredEnv();
 
 const worker = createSyncWorker();
 

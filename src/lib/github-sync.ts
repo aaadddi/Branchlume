@@ -15,6 +15,29 @@ export type NormalizedEvent = {
 const HISTORY_PAGE_SIZE = 100;
 
 /**
+ * The `octokit` package bundles @octokit/plugin-throttling with its own
+ * default onRateLimit/onSecondaryRateLimit handlers that retry once,
+ * in-process, after waiting the full `retryAfter` GitHub reports — for a
+ * primary rate limit that can be up to ~1 hour. Nobody chose that; it's
+ * just what you get by not passing `throttle` at all. Left alone, a
+ * rate-limited request would silently block a sync job for longer than
+ * SYNC_LOCK_TTL_SEC (30min, queue.ts), which lets the lock expire mid-sync
+ * and a second sync start concurrently — the exact race the lock exists to
+ * prevent. Always declining the retry here means the request fails
+ * immediately instead, and BullMQ's own (already-understood, already-
+ * audited) 5-attempt exponential backoff handles it — one retry layer,
+ * not two stacked ones.
+ */
+function onRateLimited(kind: "primary" | "secondary") {
+  return (retryAfter: number, options: { method: string; url: string }, octokit: { log: { warn: (msg: string) => void } }) => {
+    octokit.log.warn(
+      `[${kind} rate limit] ${options.method} ${options.url} — not auto-retrying (GitHub asked for a ${retryAfter}s wait); failing now so BullMQ's own retry/backoff takes over instead of blocking this job in-process.`
+    );
+    return false;
+  };
+}
+
+/**
  * `token` is whatever resolveSyncToken (user-github.ts) decided to use —
  * an installation token, a specific user's own OAuth token, or another
  * RepoAccess user's token borrowed as a fallback. No shared/app-level
@@ -26,7 +49,13 @@ const HISTORY_PAGE_SIZE = 100;
  * before calling (see sync-worker.ts's UnrecoverableError check).
  */
 export function getOctokit(token?: string): Octokit {
-  return new Octokit(token ? { auth: token } : {});
+  return new Octokit({
+    ...(token ? { auth: token } : {}),
+    throttle: {
+      onRateLimit: onRateLimited("primary"),
+      onSecondaryRateLimit: onRateLimited("secondary"),
+    },
+  });
 }
 
 type CommitHistoryPage = {
