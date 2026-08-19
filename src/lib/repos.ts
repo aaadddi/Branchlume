@@ -13,6 +13,8 @@ export type SyncedRepo = {
   isPrivate: boolean;
   status: RepoStatus;
   lastSyncError: string | null;
+  lastSyncedAt: Date | null;
+  archivedAt: Date | null;
 };
 
 /**
@@ -34,7 +36,12 @@ export function repoSyncStatus(repo: {
   return repo.lastSyncedAt ? "synced" : repo.lastSyncedCursor ? "syncing" : "pending";
 }
 
-/** The dashboard's data source: repos this user has already synced, read entirely from the local DB — no GitHub call. */
+/**
+ * The dashboard's data source: repos this user has already synced, read
+ * entirely from the local DB — no GitHub call. Includes archived repos —
+ * callers that shouldn't show them (the dashboard's active grid) filter on
+ * `archivedAt`; the sidebar and Manage Repos page need both groups.
+ */
 export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[]> {
   const access = await prisma.repoAccess.findMany({
     where: { userId },
@@ -49,6 +56,7 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
           lastSyncedCursor: true,
           lastSyncFailedAt: true,
           lastSyncError: true,
+          archivedAt: true,
         },
       },
     },
@@ -62,6 +70,8 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
     isPrivate: repo.isPrivate,
     status: repoSyncStatus(repo),
     lastSyncError: repoSyncStatus(repo) === "failed" ? repo.lastSyncError : null,
+    lastSyncedAt: repo.lastSyncedAt,
+    archivedAt: repo.archivedAt,
   }));
 }
 
@@ -108,11 +118,59 @@ export async function triggerManualSync(
   const repo = await prisma.repo.findUnique({ where: { id: repoId } });
   if (!repo) return { ok: false, error: "not found" };
 
+  // Archived means "we don't sync this anymore" — enforced here rather than
+  // just hiding the UI's resync button, since this function is also the
+  // webhook-triggered sync's entry point (github-webhooks.ts), which has no
+  // button to hide.
+  if (repo.archivedAt) return { ok: false, error: "repo is archived" };
+
   if (repo.lastSyncedAt && Date.now() - repo.lastSyncedAt.getTime() < MANUAL_SYNC_COOLDOWN_MS) {
     return { ok: false, error: "synced too recently, try again shortly" };
   }
 
   await enqueueRepoSync(repoId, syncAsUserId);
+  return { ok: true };
+}
+
+/** Verifies the requesting user actually has access to this repo before any manage-repos mutation (archive/unarchive/delete). */
+async function requireRepoAccess(userId: string, repoId: string) {
+  const access = await prisma.repoAccess.findUnique({ where: { userId_repoId: { userId, repoId } } });
+  return access !== null;
+}
+
+/** Manage Repos "Archive" action — stops sync (see triggerManualSync) without touching already-synced data. */
+export async function archiveRepoForUser(userId: string, repoId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!(await requireRepoAccess(userId, repoId))) return { ok: false, error: "not found" };
+  await prisma.repo.update({ where: { id: repoId }, data: { archivedAt: new Date() } });
+  return { ok: true };
+}
+
+/** Manage Repos "Unarchive" action — resumes sync eligibility and kicks off an immediate resync rather than leaving it to wait for the next scan tick. */
+export async function unarchiveRepoForUser(userId: string, repoId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!(await requireRepoAccess(userId, repoId))) return { ok: false, error: "not found" };
+  await prisma.repo.update({ where: { id: repoId }, data: { archivedAt: null } });
+  await enqueueRepoSync(repoId, userId);
+  return { ok: true };
+}
+
+/**
+ * Manage Repos "Delete" action. Always removes the calling user's own
+ * RepoAccess; only cascades a full purge of the Repo and every table that
+ * references it (events, branches, aggregates, PRs, issues, authors — see
+ * schema.prisma's onDelete: Cascade) once nobody else still has access to
+ * it. A public repo shared by other users survives for them; a repo only
+ * this user ever added disappears from Branchlume entirely.
+ */
+export async function deleteRepoForUser(userId: string, repoId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!(await requireRepoAccess(userId, repoId))) return { ok: false, error: "not found" };
+
+  await prisma.repoAccess.delete({ where: { userId_repoId: { userId, repoId } } });
+
+  const remainingAccess = await prisma.repoAccess.count({ where: { repoId } });
+  if (remainingAccess === 0) {
+    await prisma.repo.delete({ where: { id: repoId } });
+  }
+
   return { ok: true };
 }
 

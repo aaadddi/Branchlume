@@ -39,6 +39,11 @@ model Repo {
   // Admin-curated only — controls homepage visibility, unrelated to
   // per-user access (RepoAccess). Toggled by hand for now.
   featured          Boolean  @default(false)
+  // Set via the Manage Repos page — an archived repo is excluded from the
+  // resync scanner and rejects manual/webhook-triggered sync attempts
+  // (see triggerManualSync), but its already-synced data and RepoAccess
+  // rows are untouched. Distinct from deletion, which removes everything.
+  archivedAt        DateTime? @map("archived_at")
 
   events            Event[]
   authors           Author[]
@@ -80,7 +85,7 @@ enum EventType {
 model Event {
   id             String    @id @default(uuid())
   repoId         String    @map("repo_id")
-  repo           Repo      @relation(fields: [repoId], references: [id])
+  repo           Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
   type           EventType
   sha            String?
   parentShas     String[]  @map("parent_shas")
@@ -101,7 +106,7 @@ model Event {
 model Author {
   id     String  @id @default(uuid())
   repoId String  @map("repo_id")
-  repo   Repo    @relation(fields: [repoId], references: [id])
+  repo   Repo    @relation(fields: [repoId], references: [id], onDelete: Cascade)
   login  String?
   email  String?
   name   String?
@@ -118,7 +123,7 @@ enum Granularity {
 
 model Aggregate {
   repoId        String      @map("repo_id")
-  repo          Repo        @relation(fields: [repoId], references: [id])
+  repo          Repo        @relation(fields: [repoId], references: [id], onDelete: Cascade)
   bucketStart   DateTime    @map("bucket_start") @db.Date
   granularity   Granularity
   commitCount   Int         @default(0) @map("commit_count")
@@ -129,13 +134,14 @@ model Aggregate {
   @@map("aggregates")
 }
 
-// Materialized branch spines, one row per merged PR head branch (branches
-// that never got merged can't be drawn as a diverge+rejoin lane, so they're
-// left as raw branch_created events only). Computed/upserted at sync time.
+// Materialized branch spines, one row per open-or-merged PR head branch (a
+// branch with no PR at all has no diverge/rejoin shape to draw, so it stays
+// as a raw branch_created event only). Computed/upserted at sync time —
+// mergedAt is null for a still-open PR (see BranchSpine in github-sync.ts).
 model Branch {
   id                String    @id @default(uuid())
   repoId            String    @map("repo_id")
-  repo              Repo      @relation(fields: [repoId], references: [id])
+  repo              Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
   name              String
   baseSha           String?   @map("base_sha")
   headSha           String?   @map("head_sha")

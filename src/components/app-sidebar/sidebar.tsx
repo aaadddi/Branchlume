@@ -7,6 +7,7 @@ import { NavLink } from "@/components/app-sidebar/nav-link";
 import { UserMenu } from "@/components/app-sidebar/user-menu";
 import { SyncRepoTrigger } from "@/components/sync-repo-trigger";
 import { repoIconColor } from "@/lib/repo-color";
+import { relativeTime } from "@/lib/format";
 
 const STATUS_DOT: Record<SyncedRepo["status"], string> = {
   synced: "var(--success)",
@@ -34,6 +35,9 @@ export function AppSidebar({
   signOutAction: () => Promise<void>;
 }) {
   const [collapsed, setCollapsed] = useState(initialCollapsed);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const activeRepos = repos.filter((r) => !r.archivedAt);
+  const archivedRepos = repos.filter((r) => r.archivedAt);
 
   function toggleCollapsed() {
     setCollapsed((v) => {
@@ -110,57 +114,59 @@ export function AppSidebar({
               <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-muted-faint">
                 Synced repos
               </span>
-              {repos.length > 0 && (
+              {activeRepos.length > 0 && (
                 <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] font-semibold text-muted-faint">
-                  {repos.length}
+                  {activeRepos.length}
                 </span>
               )}
             </div>
           )}
 
           <div className="flex-1 overflow-y-auto">
-            {repos.map((r) => (
-              <NavLink
-                key={r.repoId}
-                href={`/repos/${r.repoId}`}
-                title={
-                  collapsed
-                    ? `${r.owner}/${r.name}${r.status === "failed" && r.lastSyncError ? ` — sync failed: ${r.lastSyncError}` : ""}`
-                    : undefined
-                }
-                className={`flex items-center gap-2.5 rounded-lg py-1.5 text-sm text-muted hover:bg-surface-sunken hover:text-foreground ${collapsed ? "justify-center px-0" : "px-2.5"}`}
-                activeClassName="!bg-surface-sunken !text-foreground"
-              >
-                <span className="relative shrink-0">
-                  <span
-                    className="flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-semibold text-white"
-                    style={{ backgroundColor: repoIconColor(`${r.owner}/${r.name}`) }}
-                  >
-                    {r.name.slice(0, 1).toUpperCase()}
-                  </span>
-                  {collapsed && (
-                    <span
-                      className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-surface ${r.status === "syncing" ? "animate-pulse" : ""}`}
-                      style={{ backgroundColor: STATUS_DOT[r.status] }}
-                    />
-                  )}
-                </span>
-                {!collapsed && (
-                  <>
-                    <span className="min-w-0 flex-1 truncate">
-                      {r.owner}/{r.name}
-                    </span>
-                    <span
-                      title={r.status === "failed" ? (r.lastSyncError ?? "Sync failed") : undefined}
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${r.status === "syncing" ? "animate-pulse" : ""}`}
-                      style={{ backgroundColor: STATUS_DOT[r.status] }}
-                    />
-                  </>
-                )}
-              </NavLink>
+            {activeRepos.map((r) => (
+              <RepoRow key={r.repoId} repo={r} collapsed={collapsed} />
             ))}
-            {repos.length === 0 && !collapsed && (
+            {activeRepos.length === 0 && !collapsed && (
               <p className="px-2.5 py-2 text-xs text-muted-faint">Nothing synced yet — hit &ldquo;Sync repo&rdquo; above.</p>
+            )}
+
+            {/* Collapsed rail has no room for a second labeled section —
+                archived repos are still reachable via Manage Repos there. */}
+            {!collapsed && archivedRepos.length > 0 && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => setArchivedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-sunken"
+                >
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-muted-faint">
+                    Archived
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] font-semibold text-muted-faint">
+                      {archivedRepos.length}
+                    </span>
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      className={`shrink-0 text-muted-faint transition-transform duration-150 ${archivedOpen ? "rotate-180" : ""}`}
+                    >
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </span>
+                </button>
+                {archivedOpen && (
+                  <div className="mt-1">
+                    {archivedRepos.map((r) => (
+                      <RepoRow key={r.repoId} repo={r} collapsed={false} archived />
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -193,5 +199,55 @@ export function AppSidebar({
         )}
       </div>
     </aside>
+  );
+}
+
+function RepoRow({ repo: r, collapsed, archived = false }: { repo: SyncedRepo; collapsed: boolean; archived?: boolean }) {
+  return (
+    <NavLink
+      href={`/repos/${r.repoId}`}
+      title={
+        collapsed
+          ? `${r.owner}/${r.name}${r.status === "failed" && r.lastSyncError ? ` — sync failed: ${r.lastSyncError}` : ""}`
+          : undefined
+      }
+      className={`flex items-center gap-2.5 rounded-lg py-1.5 text-sm text-muted hover:bg-surface-sunken hover:text-foreground ${collapsed ? "justify-center px-0" : "px-2.5"}`}
+      activeClassName="!bg-surface-sunken !text-foreground"
+    >
+      <span className="relative shrink-0">
+        <span
+          className={`flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-semibold text-white ${archived ? "opacity-50" : ""}`}
+          style={{ backgroundColor: repoIconColor(`${r.owner}/${r.name}`) }}
+        >
+          {r.name.slice(0, 1).toUpperCase()}
+        </span>
+        {/* Archived repos don't sync, so a live status dot would be
+            meaningless — the collapsed rail simply omits it for them. */}
+        {collapsed && !archived && (
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-surface ${r.status === "syncing" ? "animate-pulse" : ""}`}
+            style={{ backgroundColor: STATUS_DOT[r.status] }}
+          />
+        )}
+      </span>
+      {!collapsed && (
+        <>
+          <span className={`min-w-0 flex-1 truncate ${archived ? "text-muted-faint" : ""}`}>
+            {r.owner}/{r.name}
+          </span>
+          {archived ? (
+            <span className="shrink-0 text-[10px] text-muted-faint">
+              {r.lastSyncedAt ? relativeTime(r.lastSyncedAt) : "never synced"}
+            </span>
+          ) : (
+            <span
+              title={r.status === "failed" ? (r.lastSyncError ?? "Sync failed") : undefined}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${r.status === "syncing" ? "animate-pulse" : ""}`}
+              style={{ backgroundColor: STATUS_DOT[r.status] }}
+            />
+          )}
+        </>
+      )}
+    </NavLink>
   );
 }

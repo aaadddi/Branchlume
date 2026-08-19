@@ -33,7 +33,10 @@ export default async function Dashboard() {
   const session = await auth();
   if (!session?.user) redirect("/");
 
-  const repos = await getSyncedReposForUser(session.user.id);
+  // Archived repos live on the Manage Repos page and the sidebar's
+  // "Archived" section, not here — excluded before repoIds so every
+  // downstream stat (branches, PRs, activity feed) ignores them too.
+  const repos = (await getSyncedReposForUser(session.user.id)).filter((r) => !r.archivedAt);
   const repoIds = repos.map((r) => r.repoId);
   const firstName = (session.user.name ?? session.user.email ?? "there").split(" ")[0];
   const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumbnail";
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
+import { relativeTime } from "@/lib/format";
 
 const TABS = [
   { key: "timeline", label: "Timeline", href: "" },
@@ -13,12 +14,17 @@ const TABS = [
 export function RepoShell({
   repo,
   status,
+  lastSyncedAt,
+  archivedAt,
   topBranches,
   activeTab,
   children,
 }: {
   repo: { id: string; owner: string; name: string };
   status: SyncStatus;
+  /** Only used when `archivedAt` is set — an archived repo shows "Last synced" instead of a live status pill, since it no longer syncs at all. */
+  lastSyncedAt?: Date | null;
+  archivedAt?: Date | null;
   topBranches: ThumbnailBranch[];
   activeTab: (typeof TABS)[number]["key"];
   children: ReactNode;
@@ -38,7 +44,18 @@ export function RepoShell({
             <div className="text-lg font-semibold">{repo.name}</div>
             <div className="flex items-center gap-2 text-xs text-muted">
               {repo.owner}
-              <StatusPill status={status} />
+              {archivedAt ? (
+                <span
+                  title={`Archived ${relativeTime(archivedAt)}`}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ backgroundColor: "var(--surface-sunken)", color: "var(--muted-faint)" }}
+                >
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--muted-faint)" }} />
+                  {lastSyncedAt ? `Last synced ${relativeTime(lastSyncedAt)}` : "Never synced"}
+                </span>
+              ) : (
+                <StatusPill status={status} />
+              )}
             </div>
           </div>
         </div>
