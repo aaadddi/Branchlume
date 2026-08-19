@@ -26,7 +26,7 @@ import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widge
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
 import { DigestWidget } from "@/components/dashboard/digest-widget";
-import { getDigestsForUser } from "@/lib/digest-queries";
+import { getDigestsForUser, setRiskFlagReviewed } from "@/lib/digest-queries";
 import { digestWindow, isDigestPeriod, type DigestPeriod } from "@/lib/digest";
 import { AttributionWidget } from "@/components/dashboard/attribution-widget";
 import { RiskWidget } from "@/components/dashboard/risk-widget";
@@ -103,6 +103,17 @@ async function generateDigestAction(formData: FormData) {
   const period = (formData.get("period") as string | null) ?? "24h";
   const { windowStart, windowEnd } = digestWindow(isDigestPeriod(period) ? period : "24h");
   await enqueueDigest(repoId, windowStart, windowEnd);
+  revalidatePath("/dashboard");
+}
+
+async function toggleRiskFlagAction(digestId: string, rule: string, reviewed: boolean) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  // Authorization (does this user actually have this digest's repo synced)
+  // lives in setRiskFlagReviewed itself, not here — same split as the digest
+  // generate action above.
+  await setRiskFlagReviewed(session.user.id, digestId, rule, reviewed);
   revalidatePath("/dashboard");
 }
 
@@ -366,7 +377,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
           // genuinely counts everything, so it needs the honest label.
           <AttributionWidget stats={attribution} rangeLabel={range.from ? range.label : "all time"} />
         )}
-        {widgetConfig.enabled.risk && <RiskWidget digests={digests} />}
+        {widgetConfig.enabled.risk && <RiskWidget digests={digests} toggleAction={toggleRiskFlagAction} />}
         {widgetConfig.enabled.repos && (
           <div className="lg:col-span-2">
             <ReposWidget repos={repoSummaries} />

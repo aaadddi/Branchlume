@@ -29,6 +29,10 @@ export type DigestCard = {
   error: string | null;
   body: DigestBody | null;
   riskFlags: RiskFlag[];
+  /** The Digest row's own id — null when nothing has been generated yet (no row exists). Needed to key a risk-flag review to the exact digest it was flagged on. */
+  digestId: string | null;
+  /** Rule names (RiskFlag.rule) the current user has already checked off on this exact digest. See RiskFlagReview in schema.prisma for why this resets on a new window but survives Regenerate. */
+  reviewedRules: string[];
   /** The digest's own head commit, for building GitHub commit/blob links. Null only if generated before this field existed. */
   headSha: string | null;
   /** Parallel to body.narratives — [] when body is null. */
@@ -113,6 +117,26 @@ export async function getDigestsForUser(userId: string, period: DigestPeriod = "
     else eventsByRepo.set(e.repoId, [e]);
   }
 
+  // This user's own checked-off flags, batched across every digest on the
+  // page rather than queried per repo. Keyed by digestId — a Digest row's id
+  // is stable across a Regenerate (same window = same upserted row), so a
+  // checkmark survives that; a genuinely new window is a new row, so it
+  // starts fresh, which is the point (see RiskFlagReview in schema.prisma).
+  const digestIds = digests.map((d) => d.id);
+  const reviews =
+    digestIds.length > 0
+      ? await prisma.riskFlagReview.findMany({
+          where: { userId, digestId: { in: digestIds } },
+          select: { digestId: true, rule: true },
+        })
+      : [];
+  const reviewedByDigest = new Map<string, Set<string>>();
+  for (const r of reviews) {
+    const set = reviewedByDigest.get(r.digestId);
+    if (set) set.add(r.rule);
+    else reviewedByDigest.set(r.digestId, new Set([r.rule]));
+  }
+
   return access.map(({ repo }) => {
     const d = byRepo.get(repo.id);
     const body = (d?.insight?.body as DigestBody | undefined) ?? null;
@@ -132,6 +156,8 @@ export async function getDigestsForUser(userId: string, period: DigestPeriod = "
       error: d?.error ?? null,
       body,
       riskFlags: (d?.riskFlags as RiskFlag[] | undefined) ?? [],
+      digestId: d?.id ?? null,
+      reviewedRules: d ? [...(reviewedByDigest.get(d.id) ?? [])] : [],
       headSha: d?.headSha ?? null,
       narrativeMeta: buildNarrativeMeta(body, shaToBranch),
     };
@@ -200,10 +226,38 @@ export async function getBranchDigest(repoId: string, branchName: string): Promi
     error: d?.error ?? null,
     body,
     riskFlags: (d?.riskFlags as RiskFlag[] | undefined) ?? [],
+    digestId: d?.id ?? null,
+    // Not wired for branch digests — RiskWidget (the only reader of this
+    // field) only ever renders the repo-wide cards from getDigestsForUser.
+    reviewedRules: [],
     headSha: d?.headSha ?? branch.headSha,
     // No branch attribution here — the whole card is already scoped to this
     // one branch (see NarrativeMeta.branch's doc comment), so an empty map
     // just means every narrative's branch comes back null, correctly.
     narrativeMeta: buildNarrativeMeta(body, new Map()),
   };
+}
+
+/**
+ * Marks (or unmarks) one risk-flag rule reviewed by one user on one digest.
+ * Scoped to RepoAccess rather than the broader userCanReadRepo (which also
+ * allows read-only access to any public repo) — reviewing is an action tied
+ * to *your* synced repos specifically, the same set getDigestsForUser itself
+ * scopes to, not "can view this repo's page at all."
+ */
+export async function setRiskFlagReviewed(userId: string, digestId: string, rule: string, reviewed: boolean): Promise<void> {
+  const digest = await prisma.digest.findUnique({ where: { id: digestId }, select: { repoId: true } });
+  if (!digest) return;
+  const access = await prisma.repoAccess.findUnique({ where: { userId_repoId: { userId, repoId: digest.repoId } } });
+  if (!access) return;
+
+  if (reviewed) {
+    await prisma.riskFlagReview.upsert({
+      where: { userId_digestId_rule: { userId, digestId, rule } },
+      create: { userId, digestId, rule },
+      update: {},
+    });
+  } else {
+    await prisma.riskFlagReview.deleteMany({ where: { userId, digestId, rule } });
+  }
 }

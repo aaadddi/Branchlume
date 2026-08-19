@@ -367,9 +367,34 @@ model Digest {
   riskFlags   Json?        @map("risk_flags")
   createdAt   DateTime     @default(now()) @map("created_at")
 
+  riskFlagReviews RiskFlagReview[]
+
   @@unique([repoId, branch, windowStart, windowEnd])
   @@index([repoId, windowEnd])
   @@map("digests")
+}
+
+// One row = one user has checked off one risk-flag rule on one digest.
+// Per-user (your checkmark isn't a teammate's — the only other per-user
+// precedent in this app, DashboardWidget, works the same way) and scoped to
+// the exact digest row, not "this rule for this repo forever": regenerating
+// the SAME window reuses the same Digest row (upserted by its unique key
+// above), so a checkmark survives a Regenerate click for free — but a new
+// digest window is a new row, and a real new occurrence of the same rule
+// starts unreviewed again on purpose. Keyed by `rule` (RiskFlag.rule, e.g.
+// "dependency-change") rather than by individual file — the checkbox in the
+// UI is one per row, matching what's actually visible without expanding.
+model RiskFlagReview {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  digestId   String   @map("digest_id")
+  digest     Digest   @relation(fields: [digestId], references: [id], onDelete: Cascade)
+  rule       String
+  reviewedAt DateTime @default(now()) @map("reviewed_at")
+
+  @@unique([userId, digestId, rule])
+  @@map("risk_flag_reviews")
 }
 
 // Per-user "since you last looked" watermark. R1 renders a fixed 24h window
@@ -405,6 +430,7 @@ model User {
   githubAppAuth    GithubAppUserAuth?
   dashboardWidgets DashboardWidget[]
   repoReads        RepoRead[]
+  riskFlagReviews  RiskFlagReview[]
 
   @@map("users")
 }
