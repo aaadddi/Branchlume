@@ -355,6 +355,10 @@ model Digest {
   // Truncated failure reason for the UI; the stack trace goes to the logs.
   error       String?
   commitCount Int          @default(0) @map("commit_count")
+  // The window's newest commit SHA (default-branch digests) or the branch's
+  // headSha (branch digests) — persisted at generation time so the UI can
+  // build GitHub commit/blob links without re-deriving it. See digest.ts.
+  headSha     String?      @map("head_sha")
   // Deterministic risk flags for this window (migrations, auth paths, CI
   // config, deleted tests, etc.) — computed from the same diff the digest
   // narrative reads, at zero extra LLM cost. RiskFlag[] shape, see

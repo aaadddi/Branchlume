@@ -1,5 +1,19 @@
 import { prisma } from "@/lib/prisma";
 import { digestWindow, type DigestBody, type DigestPeriod, type RiskFlag } from "@/lib/digest";
+import { categorizeFiles, type ChangeCategory } from "@/lib/change-category";
+import { attributeCommitsToBranches } from "@/lib/merge-branch";
+
+export type NarrativeMeta = {
+  category: ChangeCategory;
+  /**
+   * The PR branch this narrative's commits merged from — only ever set on
+   * the repo-wide digest (a branch digest is already scoped to one branch,
+   * so labeling it again would be redundant). Null when the narrative's
+   * commits were pushed directly, or squash-merged (which carries no branch
+   * name anywhere, on GitHub or here — see lib/merge-branch.ts).
+   */
+  branch: string | null;
+};
 
 export type DigestCard = {
   repoId: string;
@@ -15,7 +29,46 @@ export type DigestCard = {
   error: string | null;
   body: DigestBody | null;
   riskFlags: RiskFlag[];
+  /** The digest's own head commit, for building GitHub commit/blob links. Null only if generated before this field existed. */
+  headSha: string | null;
+  /** Parallel to body.narratives — [] when body is null. */
+  narrativeMeta: NarrativeMeta[];
 };
+
+/**
+ * Category is pure computation on narrative.files (lib/change-category.ts) —
+ * no query needed. Branch attribution needs the full commit+merge timeline
+ * for the digest's own repo and window (lib/merge-branch.ts's chronological
+ * walk), pre-built by the caller into `shaToBranch` — one query per repo,
+ * not per narrative.
+ */
+function buildNarrativeMeta(body: DigestBody | null, shaToBranch: Map<string, string>): NarrativeMeta[] {
+  if (!body) return [];
+  return body.narratives.map((n) => {
+    const category = categorizeFiles(n.files);
+    // A narrative can span more than one PR if the LLM grouped by theme
+    // rather than by branch — nothing stops "Sync hardening" from pulling in
+    // commits from two different fix/* branches that both touched the sync
+    // worker. Majority vote among its own cited commits, not "first match":
+    // first-match would silently pick whichever commit happened to be cited
+    // first, regardless of how many others in the same narrative actually
+    // belonged to a different branch.
+    const counts = new Map<string, number>();
+    for (const sha of n.commitShas) {
+      const b = shaToBranch.get(sha);
+      if (b) counts.set(b, (counts.get(b) ?? 0) + 1);
+    }
+    let branch: string | null = null;
+    let best = 0;
+    for (const [b, count] of counts) {
+      if (count > best) {
+        branch = b;
+        best = count;
+      }
+    }
+    return { category, branch };
+  });
+}
 
 /**
  * Latest digest per AI-enabled repo the user has access to. Reads only —
@@ -41,8 +94,29 @@ export async function getDigestsForUser(userId: string, period: DigestPeriod = "
   });
   const byRepo = new Map(digests.map((d) => [d.repoId, d]));
 
+  // One batched query for every repo with a ready digest, then grouped by
+  // repoId below — the chronological walk that attributes commits to
+  // branches has to run per-repo (a repo's commit sequence has no relation
+  // to another's), but the query itself doesn't need to be per-repo.
+  const readyRepoIds = digests.filter((d) => d.status === "ready").map((d) => d.repoId);
+  const events =
+    readyRepoIds.length > 0
+      ? await prisma.event.findMany({
+          where: { repoId: { in: readyRepoIds }, type: { in: ["commit", "merge"] }, timestamp: { gte: windowStart, lt: windowEnd } },
+          select: { repoId: true, sha: true, type: true, timestamp: true, messageSummary: true },
+        })
+      : [];
+  const eventsByRepo = new Map<string, typeof events>();
+  for (const e of events) {
+    const arr = eventsByRepo.get(e.repoId);
+    if (arr) arr.push(e);
+    else eventsByRepo.set(e.repoId, [e]);
+  }
+
   return access.map(({ repo }) => {
     const d = byRepo.get(repo.id);
+    const body = (d?.insight?.body as DigestBody | undefined) ?? null;
+    const shaToBranch = attributeCommitsToBranches(eventsByRepo.get(repo.id) ?? []);
     return {
       repoId: repo.id,
       owner: repo.owner,
@@ -56,8 +130,10 @@ export async function getDigestsForUser(userId: string, period: DigestPeriod = "
       windowEnd,
       commitCount: d?.commitCount ?? 0,
       error: d?.error ?? null,
-      body: (d?.insight?.body as DigestBody | undefined) ?? null,
+      body,
       riskFlags: (d?.riskFlags as RiskFlag[] | undefined) ?? [],
+      headSha: d?.headSha ?? null,
+      narrativeMeta: buildNarrativeMeta(body, shaToBranch),
     };
   });
 }
@@ -109,6 +185,7 @@ export async function getBranchDigest(repoId: string, branchName: string): Promi
     orderBy: { createdAt: "desc" },
     include: { insight: { select: { body: true } } },
   });
+  const body = (d?.insight?.body as DigestBody | undefined) ?? null;
 
   return {
     repoId,
@@ -121,7 +198,12 @@ export async function getBranchDigest(repoId: string, branchName: string): Promi
     windowEnd: d?.windowEnd ?? new Date(),
     commitCount: d?.commitCount ?? 0,
     error: d?.error ?? null,
-    body: (d?.insight?.body as DigestBody | undefined) ?? null,
+    body,
     riskFlags: (d?.riskFlags as RiskFlag[] | undefined) ?? [],
+    headSha: d?.headSha ?? branch.headSha,
+    // No branch attribution here — the whole card is already scoped to this
+    // one branch (see NarrativeMeta.branch's doc comment), so an empty map
+    // just means every narrative's branch comes back null, correctly.
+    narrativeMeta: buildNarrativeMeta(body, new Map()),
   };
 }

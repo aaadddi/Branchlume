@@ -21,7 +21,7 @@ import { resolveSyncToken } from "./user-github.ts";
  * cached answer from a prompt that no longer exists — and keeps outputs from
  * two prompt generations from being silently mixed in the UI.
  */
-export const DIGEST_PROMPT_VERSION = 2;
+export const DIGEST_PROMPT_VERSION = 3;
 
 export type Narrative = {
   title: string;
@@ -96,7 +96,8 @@ Your job is comprehension, not review. Rules:
 - Be BRIEF. Titles are scanned in a collapsed list; summaries are at most two sentences. Density over completeness — a reader who wants everything can read the diff. Do not enumerate every file or feature touched.
 - Never invent a change you cannot see in the diff. If patches were omitted, reason only from the file list and say so.
 - Plain language. No marketing tone, no praise, no filler.
-- Put every commit into exactly one narrative, or account for it in minorNote.`;
+- Put every commit into exactly one narrative, or account for it in minorNote.
+- Some entries are "Merge pull request #N from owner/branch-name" commits — these mark a PR boundary and carry no code of their own. If a narrative corresponds to a specific PR, include that merge commit's own sha in commitShas alongside the real commits, so the PR (and its source branch) stays identifiable. Never invent a PR or branch name that is not literally present in a commit line.`;
 
 /** Minimal shape buildPrompt needs — Event rows and RangeDiff.commits both normalize to this. */
 type PromptCommit = {
@@ -137,13 +138,16 @@ function hashInput(prompt: string): string {
 async function runDigestPipeline(params: {
   repo: { id: string; owner: string; name: string; installationId: string | null };
   digestId: string;
-  commits: PromptCommit[];
+  /** Everything shown to the model — commits AND merges, so a merge's "from owner/branch" text is visible for citation. */
+  promptCommits: PromptCommit[];
+  /** What the UI calls "N commits" — real commits only, so a merge-structural row never inflates the displayed count. */
+  commitCount: number;
   baseSha: string;
   headSha: string;
   windowStart: Date;
   windowEnd: Date;
 }): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[] }> {
-  const { repo, digestId, commits, baseSha, headSha, windowStart, windowEnd } = params;
+  const { repo, digestId, promptCommits, commitCount, baseSha, headSha, windowStart, windowEnd } = params;
 
   const token = await resolveSyncToken(repo);
   if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
@@ -153,7 +157,7 @@ async function runDigestPipeline(params: {
   // call, no LLM call, so this runs unconditionally rather than being its own
   // opt-in or its own cache entry.
   const riskFlags = detectRiskSignals(diff);
-  const prompt = buildPrompt(`${repo.owner}/${repo.name}`, commits, renderDiffForPrompt(diff));
+  const prompt = buildPrompt(`${repo.owner}/${repo.name}`, promptCommits, renderDiffForPrompt(diff));
   const inputHash = hashInput(prompt);
 
   const existing = await prisma.insight.findUnique({
@@ -194,13 +198,13 @@ async function runDigestPipeline(params: {
     insightId = created.id;
     console.log(
       `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
-        `${commits.length} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
+        `${commitCount} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
     );
   }
 
   await prisma.digest.update({
     where: { id: digestId },
-    data: { status: "ready", insightId, commitCount: commits.length, error: null, riskFlags: riskFlags as object },
+    data: { status: "ready", insightId, commitCount, error: null, riskFlags: riskFlags as object, headSha },
   });
 
   return { digestId, status: "ready", riskFlags };
@@ -269,13 +273,22 @@ export async function generateDigestForWindow(
     update: { status: "pending", error: null },
   });
 
-  const commits = await prisma.event.findMany({
-    where: { repoId, type: "commit", timestamp: { gte: windowStart, lt: windowEnd } },
+  // Includes "merge" events (GitHub's "Merge pull request #N from
+  // owner/branch" commits), not just "commit" — those are the only place a
+  // PR's source branch name exists anywhere in the synced data, and without
+  // them in the prompt there is nothing for a narrative to cite that could
+  // ever reveal which branch it came from (verified: branch attribution was
+  // a structural no-op before this — the query excluded every merge commit
+  // outright). commitCount below still counts only real commits, so a
+  // window's displayed count doesn't inflate with git-structural artifacts.
+  const allEvents = await prisma.event.findMany({
+    where: { repoId, type: { in: ["commit", "merge"] }, timestamp: { gte: windowStart, lt: windowEnd } },
     orderBy: { timestamp: "desc" },
-    select: { sha: true, messageSummary: true, authorLogin: true, timestamp: true, parentShas: true },
+    select: { sha: true, messageSummary: true, authorLogin: true, timestamp: true, parentShas: true, type: true },
   });
+  const commits = allEvents.filter((e) => e.type === "commit");
 
-  if (commits.length === 0) {
+  if (allEvents.length === 0) {
     await prisma.digest.update({
       where: { id: digest.id },
       data: { status: "empty", commitCount: 0, insightId: null, riskFlags: [] },
@@ -283,18 +296,29 @@ export async function generateDigestForWindow(
     return { digestId: digest.id, status: "empty", riskFlags: [] };
   }
 
-  // Oldest commit's first parent → newest commit: the range that produced this
+  // Oldest event's first parent → newest event: the range that produced this
   // window. First parent specifically, so a merge commit's range covers the
-  // mainline rather than re-including the whole merged branch.
-  const newest = commits[0];
-  const oldest = commits[commits.length - 1];
+  // mainline rather than re-including the whole merged branch. Uses
+  // allEvents (not the commits-only filter above) since a merge can
+  // legitimately be the newest or oldest thing in the window.
+  const newest = allEvents[0];
+  const oldest = allEvents[allEvents.length - 1];
   const baseSha = oldest.parentShas[0];
   const headSha = newest.sha;
   if (!baseSha || !headSha) {
     throw new DigestError("cannot resolve a commit range for this window (missing parent or head sha)");
   }
 
-  return runDigestPipeline({ repo, digestId: digest.id, commits, baseSha, headSha, windowStart, windowEnd });
+  return runDigestPipeline({
+    repo,
+    digestId: digest.id,
+    promptCommits: allEvents,
+    commitCount: commits.length,
+    baseSha,
+    headSha,
+    windowStart,
+    windowEnd,
+  });
 }
 
 /**
@@ -365,7 +389,8 @@ export async function generateBranchDigest(
   return runDigestPipeline({
     repo,
     digestId: digest.id,
-    commits,
+    promptCommits: commits,
+    commitCount: commits.length,
     baseSha: branch.baseSha,
     headSha: branch.headSha,
     windowStart,

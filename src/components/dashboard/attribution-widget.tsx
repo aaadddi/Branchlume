@@ -29,7 +29,12 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
         <>
           <div className="flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">{agentPct}%</span>
-            <span className="text-sm text-muted">agent-written</span>
+            <span
+              className="text-sm text-muted"
+              title="Detected from Co-Authored-By trailers (Claude Code, Cursor, etc.) and known bot commit identities — not an AI guess"
+            >
+              agent-written
+            </span>
           </div>
           <p className="mt-0.5 text-xs text-muted-faint">
             {stats.agent} of {stats.total} commits on the default branch {rangeLabel}

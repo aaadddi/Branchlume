@@ -159,7 +159,12 @@ export async function fetchRangeDiff(
 
 /** Redis round-trips Dates as strings — cached reads need this to match a fresh fetch's shape. */
 function reviveDiff(raw: RangeDiff): RangeDiff {
-  return { ...raw, commits: raw.commits.map((c) => ({ ...c, timestamp: new Date(c.timestamp) })) };
+  // raw.commits can be absent on a cache entry written before this field
+  // existed (this cache has no TTL — "cached forever" means exactly that,
+  // including across a deploy that adds a field). Default to [] rather than
+  // crash; the affected commit list is empty until this range is fetched
+  // fresh, which self-heals on the file-level cache key's next natural miss.
+  return { ...raw, commits: (raw.commits ?? []).map((c) => ({ ...c, timestamp: new Date(c.timestamp) })) };
 }
 
 /**

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { WidgetCard } from "@/components/dashboard/widget-card";
-import type { DigestCard } from "@/lib/digest-queries";
+import type { DigestCard, NarrativeMeta } from "@/lib/digest-queries";
 import { DIGEST_PERIODS, DIGEST_PERIOD_LABELS, type DigestPeriod } from "@/lib/digest";
+import { CATEGORY_META } from "@/lib/change-category";
 
 function DigestIcon() {
   return (
@@ -29,8 +30,41 @@ function Chevron() {
   );
 }
 
+/** Colored dot + label — always visible in the collapsed row, per feedback that a Dockerfile change reading as "infra" shouldn't require expanding to see. */
+function CategoryBadge({ category }: { category: NarrativeMeta["category"] }) {
+  const meta = CATEGORY_META[category];
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+      style={{ backgroundColor: `color-mix(in srgb, ${meta.color} 14%, transparent)`, color: meta.color }}
+      title={`Categorized as ${meta.label} based on the files touched`}
+    >
+      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.color }} />
+      {meta.label}
+    </span>
+  );
+}
+
+function BranchBadge({ branch }: { branch: string }) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 truncate rounded-full border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-faint"
+      title={`Merged from ${branch}`}
+    >
+      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
+        <circle cx="6" cy="6" r="2.5" />
+        <circle cx="6" cy="18" r="2.5" />
+        <path d="M6 8.5V15.5" />
+        <path d="M6 8.5a6 6 0 0 0 6 6h2" />
+      </svg>
+      {branch}
+    </span>
+  );
+}
+
 function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAction: (formData: FormData) => void }) {
   const scope = digest.branch ? `branch summary` : DIGEST_PERIOD_LABELS[digest.period];
+  const repoUrl = `https://github.com/${digest.owner}/${digest.name}`;
 
   return (
     <div className="border-t border-border py-4 first:border-t-0 first:pt-1">
@@ -75,35 +109,68 @@ function RepoDigest({ digest, generateAction }: { digest: DigestCard; generateAc
             {digest.body.narratives.length === 1 ? "" : "s"} · {scope}
           </p>
 
-          {/* Topics collapsed to one line each. The point of this widget is to
-              replace a wall of commits with something scannable — rendering
-              every summary up front just rebuilds the wall. <details> rather
-              than client state: no JS, no hydration, and it stays a Server
-              Component. */}
+          {/* Topics collapsed to one line each, category always visible even
+              collapsed (a Dockerfile change should read as "Infra" without
+              expanding anything). <details> rather than client state: no JS,
+              no hydration, stays a Server Component. */}
           <ul className="mt-3 space-y-0.5">
-            {digest.body.narratives.map((n, i) => (
-              <li key={i}>
-                <details className="group">
-                  <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg py-1.5 pl-1 pr-2 hover:bg-surface-sunken [&::-webkit-details-marker]:hidden">
-                    <Chevron />
-                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">{n.title}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-muted-faint">{n.commitShas.length}</span>
-                  </summary>
-                  <div className="pb-2 pl-[22px] pr-2 pt-0.5">
-                    <p className="text-sm leading-relaxed text-muted">{n.summary}</p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-faint">
-                      {n.commitShas.slice(0, 4).map((sha) => (
-                        <span key={sha} className="font-mono">
-                          {sha.slice(0, 7)}
-                        </span>
-                      ))}
-                      {n.commitShas.length > 4 && <span>+{n.commitShas.length - 4}</span>}
-                      {n.files.length > 0 && <span className="truncate">· {n.files.slice(0, 3).join(", ")}</span>}
+            {digest.body.narratives.map((n, i) => {
+              const meta = digest.narrativeMeta[i];
+              return (
+                <li key={i}>
+                  <details className="group">
+                    <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg py-1.5 pl-1 pr-2 hover:bg-surface-sunken [&::-webkit-details-marker]:hidden">
+                      <Chevron />
+                      {meta && <CategoryBadge category={meta.category} />}
+                      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{n.title}</span>
+                      {meta?.branch && <BranchBadge branch={meta.branch} />}
+                      <span className="shrink-0 font-mono text-[10px] text-muted-faint">{n.commitShas.length}</span>
+                    </summary>
+                    <div className="pb-2 pl-[22px] pr-2 pt-0.5">
+                      <p className="text-sm leading-relaxed text-muted">{n.summary}</p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-faint">
+                        {n.commitShas.slice(0, 4).map((sha) => (
+                          <a
+                            key={sha}
+                            href={`${repoUrl}/commit/${sha}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono hover:text-accent hover:underline"
+                            title={`View commit ${sha.slice(0, 7)} on GitHub`}
+                          >
+                            {sha.slice(0, 7)}
+                          </a>
+                        ))}
+                        {n.commitShas.length > 4 && <span>+{n.commitShas.length - 4}</span>}
+                        {n.files.length > 0 && (
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 truncate">
+                            <span>·</span>
+                            {n.files.slice(0, 3).map((f, fi) => (
+                              <span key={f} className="inline-flex items-center truncate">
+                                {digest.headSha ? (
+                                  <a
+                                    href={`${repoUrl}/blob/${digest.headSha}/${f}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="truncate hover:text-accent hover:underline"
+                                    title={`View ${f} on GitHub`}
+                                  >
+                                    {f}
+                                  </a>
+                                ) : (
+                                  <span className="truncate">{f}</span>
+                                )}
+                                {fi < Math.min(n.files.length, 3) - 1 && <span>,</span>}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </details>
-              </li>
-            ))}
+                  </details>
+                </li>
+              );
+            })}
           </ul>
 
           {digest.body.minorNote && <p className="mt-2 pl-1 text-xs text-muted-faint">{digest.body.minorNote}</p>}
