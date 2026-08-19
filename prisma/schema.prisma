@@ -44,6 +44,11 @@ model Repo {
   // (see triggerManualSync), but its already-synced data and RepoAccess
   // rows are untouched. Distinct from deletion, which removes everything.
   archivedAt       DateTime? @map("archived_at")
+  // Opt-in gate for anything that sends this repo's code to an LLM. Default
+  // off deliberately: R2 ships to other people, and nobody's private source
+  // should reach a model provider because a default said so. Checked in the
+  // insight worker before any diff is fetched, not just before the call.
+  aiEnabled        Boolean   @default(false) @map("ai_enabled")
 
   events       Event[]
   authors      Author[]
@@ -52,6 +57,9 @@ model Repo {
   access       RepoAccess[]
   pullRequests PullRequest[]
   issues       Issue[]
+  insights     Insight[]
+  digests      Digest[]
+  reads        RepoRead[]
 
   @@unique([owner, name])
   // Serves resync-scan-worker.ts's scanForDueRepos() query directly — it
@@ -247,6 +255,91 @@ model Issue {
   @@map("issues")
 }
 
+// --- AI change intelligence (ROADMAP.md R1) ---
+
+enum InsightKind {
+  digest
+}
+
+// One stored LLM output. Deliberately generic over what it describes
+// (subjectType/subjectKey) so per-PR summaries and risk verdicts land here
+// too without a new table — R1 only ever writes kind=digest.
+//
+// The unique key is what makes regeneration free and prompt changes
+// explicit: same inputs + same prompt version = an existing row, so a
+// retried job or a re-opened dashboard never re-bills a call. Bump
+// DIGEST_PROMPT_VERSION and the same window legitimately recomputes,
+// rather than silently blending outputs from two different prompts.
+model Insight {
+  id            String      @id @default(uuid())
+  repoId        String      @map("repo_id")
+  repo          Repo        @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  subjectType   String      @map("subject_type")
+  subjectKey    String      @map("subject_key")
+  kind          InsightKind
+  promptVersion Int         @map("prompt_version")
+  model         String
+  // Hash of the exact model inputs (commit shas + diff content + prompt).
+  // Two windows covering the same commits collapse to one row.
+  inputHash     String      @map("input_hash")
+  body          Json
+  tokensIn      Int         @default(0) @map("tokens_in")
+  tokensOut     Int         @default(0) @map("tokens_out")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  digests Digest[]
+
+  @@unique([repoId, subjectType, subjectKey, kind, promptVersion])
+  @@index([repoId, createdAt])
+  @@map("insights")
+}
+
+enum DigestStatus {
+  pending
+  ready
+  failed
+  // Nothing happened in the window. Distinct from `ready` so the UI can say
+  // "quiet week" instead of rendering an empty narrative list, and distinct
+  // from `failed` so it never reads as an error.
+  empty
+}
+
+// A window of a repo's history, and the insight describing it. Split from
+// Insight because the window is a first-class thing the UI queries by time
+// ("since you last looked") and can exist before its insight does —
+// status=pending is what the dashboard renders while the worker is running.
+model Digest {
+  id          String       @id @default(uuid())
+  repoId      String       @map("repo_id")
+  repo        Repo         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  windowStart DateTime     @map("window_start")
+  windowEnd   DateTime     @map("window_end")
+  status      DigestStatus @default(pending)
+  insightId   String?      @map("insight_id")
+  insight     Insight?     @relation(fields: [insightId], references: [id], onDelete: SetNull)
+  // Truncated failure reason for the UI; the stack trace goes to the logs.
+  error       String?
+  commitCount Int          @default(0) @map("commit_count")
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  @@unique([repoId, windowStart, windowEnd])
+  @@index([repoId, windowEnd])
+  @@map("digests")
+}
+
+// Per-user "since you last looked" watermark. R1 renders a fixed 24h window
+// and only writes this; R2 reads it to make the digest window personal.
+model RepoRead {
+  userId     String   @map("user_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repoId     String   @map("repo_id")
+  repo       Repo     @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  lastReadAt DateTime @map("last_read_at")
+
+  @@id([userId, repoId])
+  @@map("repo_reads")
+}
+
 // --- Auth.js (NextAuth v5) adapter models ---
 // GitHub OAuth login only; access tokens live in Account.access_token,
 // encrypted at rest via Postgres column encryption / pgcrypto in production.
@@ -266,6 +359,7 @@ model User {
   repoAccess       RepoAccess[]
   githubAppAuth    GithubAppUserAuth?
   dashboardWidgets DashboardWidget[]
+  repoReads        RepoRead[]
 
   @@map("users")
 }

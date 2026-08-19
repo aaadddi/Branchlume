@@ -12,6 +12,7 @@ export type ManageRepo = {
   isPrivate: boolean;
   archivedAt: Date | null;
   lastSyncedAt: Date | null;
+  aiEnabled: boolean;
 };
 
 /** One row on the Manage Repos page — archive/unarchive is one click, delete needs a second confirming click (no modal library in this codebase, so this is the lightweight equivalent for an irreversible action). */
@@ -20,11 +21,13 @@ export function ManageRepoRow({
   archiveAction,
   unarchiveAction,
   deleteAction,
+  setAiEnabledAction,
 }: {
   repo: ManageRepo;
   archiveAction: () => Promise<void>;
   unarchiveAction: () => Promise<void>;
   deleteAction: () => Promise<void>;
+  setAiEnabledAction: (enabled: boolean) => Promise<void>;
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -62,6 +65,30 @@ export function ManageRepoRow({
               : "Not synced yet"}
         </div>
       </div>
+
+      {/* AI opt-in. Deliberately a plain, un-emphasized control rather than a
+          prominent call to action — turning it on means this repo's source
+          code gets sent to a model provider, so it should read as a
+          deliberate choice, not a feature to be nudged into. */}
+      {!repo.archivedAt && (
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => startTransition(() => setAiEnabledAction(!repo.aiEnabled))}
+          title={
+            repo.aiEnabled
+              ? "AI digests are on — this repo's diffs are sent to Gemini"
+              : "Turn on AI digests — sends this repo's diffs to Gemini"
+          }
+          className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${
+            repo.aiEnabled
+              ? "border-accent text-accent-ink dark:text-accent"
+              : "border-border text-muted hover:border-accent hover:text-accent-ink dark:hover:text-accent"
+          }`}
+        >
+          {repo.aiEnabled ? "AI on" : "AI off"}
+        </button>
+      )}
 
       {repo.archivedAt ? (
         <button

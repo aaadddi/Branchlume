@@ -159,3 +159,77 @@ export const resyncScanQueue =
 
 if (process.env.NODE_ENV !== "production")
   globalForScanQueue.resyncScanQueue = resyncScanQueue;
+
+// --- Insight generation (ROADMAP.md R1) ---
+
+export type InsightJobData = {
+  repoId: string;
+  /** ISO strings, not Dates — BullMQ round-trips job data through JSON. */
+  windowStart: string;
+  windowEnd: string;
+};
+
+export const INSIGHT_QUEUE = "insight";
+
+const globalForInsightQueue = globalThis as unknown as {
+  insightQueue: Queue<InsightJobData> | undefined;
+};
+
+/**
+ * Deliberately its own queue rather than another mode on repo-sync. Different
+ * failure semantics (an LLM 429 is transient and cheap to retry; a sync
+ * failure marks the repo as failed in the UI), different concurrency (bounded
+ * by provider rate limits, not GitHub's), and — the reason that matters — a
+ * wedged or slow insight job must never delay or hold the lock on a repo
+ * sync. Sync is the product's foundation; insights sit on top of it.
+ */
+export const insightQueue =
+  globalForInsightQueue.insightQueue ??
+  new Queue<InsightJobData>(INSIGHT_QUEUE, {
+    connection: createRedisConnection(),
+    defaultJobOptions: {
+      // Fewer than repo-sync's 5: past a couple of attempts an insight failure
+      // is a bad prompt or an oversized window, not a blip, and each retry
+      // costs real tokens.
+      attempts: 3,
+      backoff: { type: "exponential", delay: 10_000 },
+      removeOnComplete: { count: 100 },
+      removeOnFail: { count: 500 },
+    },
+  });
+
+if (process.env.NODE_ENV !== "production") globalForInsightQueue.insightQueue = insightQueue;
+
+/**
+ * One job per (repo, window). The jobId makes that dedup automatic: a webhook
+ * burst, a manual refresh, and the nightly scheduler all asking for today's
+ * digest collapse into a single job — and therefore a single billed call.
+ * No colons, BullMQ reserves them as its own key separator.
+ */
+export function insightJobId(repoId: string, windowStart: string, windowEnd: string): string {
+  return `${repoId}-${windowStart}-${windowEnd}`.replace(/[:.]/g, "");
+}
+
+export async function enqueueDigest(
+  repoId: string,
+  windowStart: Date,
+  windowEnd: Date
+): Promise<{ enqueued: boolean }> {
+  const startIso = windowStart.toISOString();
+  const endIso = windowEnd.toISOString();
+  const jobId = insightJobId(repoId, startIso, endIso);
+
+  // A completed/failed job keeps its id (removeOnComplete only caps history
+  // length), so without clearing it first one past failure would permanently
+  // block every future regeneration of that window — the same trap
+  // enqueueRepoSync documents.
+  const existing = await insightQueue.getJob(jobId);
+  if (existing) {
+    const state = await existing.getState();
+    if (["completed", "failed"].includes(state)) await existing.remove();
+    else return { enqueued: false }; // already queued or running
+  }
+
+  await insightQueue.add(INSIGHT_QUEUE, { repoId, windowStart: startIso, windowEnd: endIso }, { jobId });
+  return { enqueued: true };
+}

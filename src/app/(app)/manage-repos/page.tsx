@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
-import { getSyncedReposForUser, archiveRepoForUser, unarchiveRepoForUser, deleteRepoForUser } from "@/lib/repos";
+import {
+  getSyncedReposForUser,
+  archiveRepoForUser,
+  unarchiveRepoForUser,
+  deleteRepoForUser,
+  setRepoAiEnabled,
+} from "@/lib/repos";
 import { ManageRepoRow } from "@/components/manage-repo-row";
 
 // Refreshes both this page and the sidebar (which lives in the shared
@@ -32,6 +38,14 @@ async function deleteAction(repoId: string, userId: string) {
   const session = await auth();
   if (!session?.user || session.user.id !== userId) return;
   await deleteRepoForUser(userId, repoId);
+  revalidateManageRepos();
+}
+
+async function setAiEnabledAction(repoId: string, userId: string, enabled: boolean) {
+  "use server";
+  const session = await auth();
+  if (!session?.user || session.user.id !== userId) return;
+  await setRepoAiEnabled(userId, repoId, enabled);
   revalidateManageRepos();
 }
 
@@ -69,6 +83,7 @@ export default async function ManageRepos() {
                   archiveAction={archiveAction.bind(null, r.repoId, userId)}
                   unarchiveAction={unarchiveAction.bind(null, r.repoId, userId)}
                   deleteAction={deleteAction.bind(null, r.repoId, userId)}
+                  setAiEnabledAction={setAiEnabledAction.bind(null, r.repoId, userId)}
                 />
               ))
             )}
@@ -84,6 +99,7 @@ export default async function ManageRepos() {
                   archiveAction={archiveAction.bind(null, r.repoId, userId)}
                   unarchiveAction={unarchiveAction.bind(null, r.repoId, userId)}
                   deleteAction={deleteAction.bind(null, r.repoId, userId)}
+                  setAiEnabledAction={setAiEnabledAction.bind(null, r.repoId, userId)}
                 />
               ))}
             </section>

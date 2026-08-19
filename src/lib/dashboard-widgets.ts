@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
  * until they actually toggle something off.
  */
 export const SINGLETON_WIDGET_TYPES = [
+  "digest",
   "repos",
   "needs_attention",
   "open_prs",
@@ -22,6 +23,7 @@ export const SINGLETON_WIDGET_TYPES = [
 export type SingletonWidgetType = (typeof SINGLETON_WIDGET_TYPES)[number];
 
 export const WIDGET_CATALOG: Record<SingletonWidgetType, { label: string; description: string }> = {
+  digest: { label: "While you were away", description: "Plain-English summary of what changed in the last 24 hours." },
   repos: { label: "Repositories", description: "Your synced repos, at a glance." },
   needs_attention: { label: "Needs attention", description: "PRs with failing checks, changes requested, or gone stale." },
   open_prs: { label: "Open pull requests", description: "Every open PR across your repos." },

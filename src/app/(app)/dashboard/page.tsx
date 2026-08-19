@@ -25,6 +25,10 @@ import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
+import { DigestWidget } from "@/components/dashboard/digest-widget";
+import { getDigestsForUser, currentDigestWindow } from "@/lib/digest-queries";
+import { enqueueDigest } from "@/lib/queue";
+import { userCanReadRepo } from "@/lib/repo-access";
 
 const TREND_DAYS = 14;
 const STALE_PR_DAYS = 14;
@@ -73,6 +77,27 @@ async function toggleWidgetAction(type: SingletonWidgetType, enabled: boolean) {
   const session = await auth();
   if (!session?.user) return;
   await setWidgetEnabled(session.user.id, type, enabled);
+  revalidatePath("/dashboard");
+}
+
+async function generateDigestAction(formData: FormData) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  const repoId = formData.get("repoId") as string | null;
+  if (!repoId) return;
+
+  // Authorize against the repo itself, not just the form input — a repoId in
+  // a POST body is user-controlled, and generating a digest reads the repo's
+  // source code.
+  const repo = await prisma.repo.findUnique({ where: { id: repoId } });
+  if (!repo || !repo.aiEnabled) return;
+  if (!(await userCanReadRepo(repo, session.user.id))) return;
+
+  // Enqueue only. The LLM call happens in the worker; this action returns as
+  // soon as the job is accepted, so the request never waits on a model.
+  const { windowStart, windowEnd } = currentDigestWindow();
+  await enqueueDigest(repoId, windowStart, windowEnd);
   revalidatePath("/dashboard");
 }
 
@@ -144,6 +169,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     staleBranches,
     staleIssues,
     pinnedBranchesMap,
+    digests,
   ] = await Promise.all([
     prisma.branch.findMany({ where: { repoId: { in: repoIds } }, select: { mergedAt: true } }),
     prisma.branch.groupBy({ by: ["repoId"], where: { repoId: { in: repoIds } }, _count: { _all: true } }),
@@ -207,6 +233,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
+    widgetConfig.enabled.digest ? getDigestsForUser(userId) : Promise.resolve([]),
   ]);
 
   const branchCountByRepo = new Map(branchCounts.map((b) => [b.repoId, b._count._all]));
@@ -317,6 +344,11 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
           saying the same) sit side by side instead of each claiming a
           mostly-empty full-width row. */}
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {widgetConfig.enabled.digest && (
+          <div className="lg:col-span-2">
+            <DigestWidget digests={digests} generateAction={generateDigestAction} />
+          </div>
+        )}
         {widgetConfig.enabled.repos && (
           <div className="lg:col-span-2">
             <ReposWidget repos={repoSummaries} />
