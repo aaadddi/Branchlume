@@ -56,6 +56,7 @@ export function BranchThumbnail({
   const spans = branches.map((b) => ({
     start: new Date(b.createdAt).getTime(),
     end: b.mergedAt ? new Date(b.mergedAt).getTime() : now,
+    open: !b.mergedAt,
     colorIndex: b.colorIndex,
   }));
   const rangeStart = Math.min(...spans.map((s) => s.start));
@@ -78,8 +79,14 @@ export function BranchThumbnail({
         const color = BRANCH_COLOR_VARS[s.colorIndex % BRANCH_COLOR_VARS.length];
         return (
           <g key={i}>
-            <path d={branchArcPath(xStart, xEnd, mainY, yPlateau, riseCap)} fill="none" stroke={color} strokeWidth={1.3} opacity={0.92} />
-            <circle cx={xEnd} cy={mainY} r={1.3} fill={color} />
+            <path
+              d={branchArcPath(xStart, xEnd, mainY, yPlateau, riseCap, s.open)}
+              fill="none"
+              stroke={color}
+              strokeWidth={1.3}
+              opacity={0.92}
+            />
+            <circle cx={xEnd} cy={s.open ? yPlateau : mainY} r={1.3} fill={color} />
           </g>
         );
       })}

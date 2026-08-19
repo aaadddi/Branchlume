@@ -86,6 +86,14 @@ const WIDTH = 1400;
 const PAD_X = 60;
 const DEBOUNCE_MS = 250;
 const DEFAULT_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+// A minimum window width so a single near-instant branch doesn't collapse
+// the default view to something absurdly narrow — but nowhere near a full
+// day: that's what made an earlier version of this padding logic
+// reintroduce the same dead-space problem it was meant to fix (a 1-day
+// floor swamping a 49-minute-wide activity cluster). A couple of hours is
+// plenty of room for the arcs' own rendered footprint (MIN_ARC_HALF_WIDTH)
+// to breathe without the cluster shrinking to a sliver of the window again.
+const MIN_DEFAULT_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 // Branch visibility (frontend_spec.md §4 "Branch visibility logic").
 const DEFAULT_VIEW_MAX_BRANCHES = 8;
@@ -97,6 +105,12 @@ const MAX_VISIBLE_BRANCHES = 15;
 // points shift (symmetrically, around the branch's true time-center) to
 // make room. See frontend_spec.md "Minimum visual footprint".
 const MIN_ARC_HALF_WIDTH = 25;
+// The show/hide threshold checks below have to agree with that same floor —
+// otherwise a branch that lived for seconds (a fast squash-merge, say)
+// computes an almost-zero raw time-width, gets hidden by the threshold
+// check, and never gets the chance to render at its actual (floored, fully
+// legible) minimum width at all.
+const MIN_ARC_WIDTH_PX = MIN_ARC_HALF_WIDTH * 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Vertical layout: lanes are assigned dynamically (see laneGeometry below)
@@ -197,14 +211,60 @@ export function TimelineClient({
 
   const fullStart = useMemo(() => new Date(windowStart), [windowStart]);
   const fullEnd = useMemo(() => new Date(windowEnd), [windowEnd]);
-  // Default focuses on recent activity rather than the whole history —
-  // full history is still one click away via the "All" preset.
-  const defaultStart = useMemo(
-    () => new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS)),
-    [fullStart, fullEnd]
-  );
 
-  const [range, setRange] = useState<[Date, Date]>(() => [defaultStart, fullEnd]);
+  // Captured once on mount rather than read live during render — a branch
+  // that's still open only needs an approximate "now" boundary for its
+  // still-in-progress span, not a live-updating clock.
+  const [nowMs] = useState(() => Date.now());
+
+  // Default view frames the actual branch/PR activity, not the repo's
+  // entire linear history — a repo whose real work comes in short bursts
+  // separated by long quiet stretches (typical for anything young, or
+  // between releases) would otherwise bury that burst in a sea of empty
+  // axis, the same problem that made branches hard to even find before the
+  // visibility-threshold fix. Falls back to the old fixed-lookback window
+  // for a repo with no branch/PR data at all (only direct pushes to main),
+  // where there's no finer-grained client-side signal to focus on.
+  const branchActivityRange = useMemo(() => {
+    if (branches.length === 0) return null;
+    let start = Infinity;
+    let end = -Infinity;
+    for (const b of branches) {
+      const s = new Date(b.createdAt).getTime();
+      const e = b.mergedAt ? new Date(b.mergedAt).getTime() : nowMs;
+      if (s < start) start = s;
+      if (e > end) end = e;
+    }
+    return { start, end };
+  }, [branches, nowMs]);
+
+  const [defaultStart, defaultEnd] = useMemo((): [Date, Date] => {
+    if (!branchActivityRange) {
+      return [
+        new Date(Math.max(fullStart.getTime(), fullEnd.getTime() - DEFAULT_WINDOW_MS)),
+        fullEnd,
+      ];
+    }
+    const span = branchActivityRange.end - branchActivityRange.start;
+    // Pad each side by half the activity span, so the cluster occupies
+    // roughly the middle half of the window — proportional to how spread
+    // out the activity actually is, not a fixed amount that's wildly wrong
+    // for anything shorter (or longer) than a day.
+    const pad = span / 2;
+    let start = branchActivityRange.start - pad;
+    let end = branchActivityRange.end + pad;
+    if (end - start < MIN_DEFAULT_WINDOW_MS) {
+      const mid = (start + end) / 2;
+      start = mid - MIN_DEFAULT_WINDOW_MS / 2;
+      end = mid + MIN_DEFAULT_WINDOW_MS / 2;
+    }
+    return [
+      new Date(Math.max(fullStart.getTime(), start)),
+      new Date(Math.min(fullEnd.getTime(), end)),
+    ];
+  }, [branchActivityRange, fullStart, fullEnd]);
+
+  const [range, setRange] = useState<[Date, Date]>(() => [defaultStart, defaultEnd]);
   const [history, setHistory] = useState<Array<[Date, Date]>>([]);
   const [served, setServed] = useState<Granularity>("month");
   const [commits, setCommits] = useState<CommitRow[]>([]);
@@ -234,11 +294,6 @@ export function TimelineClient({
     document.addEventListener("click", onClick);
     return () => document.removeEventListener("click", onClick);
   }, [menuOpen]);
-
-  // Captured once on mount rather than read live during render — a branch
-  // that's still open only needs an approximate "now" boundary for its
-  // still-in-progress span, not a live-updating clock.
-  const [nowMs] = useState(() => Date.now());
 
   const cacheRef = useRef(
     new Map<string, { served: Granularity; data: Bucket[] | CommitRow[] }>()
@@ -283,7 +338,7 @@ export function TimelineClient({
     return () => clearTimeout(timer);
   }, [range, repoId]);
 
-  const isDefaultView = range[0].getTime() === defaultStart.getTime() && range[1].getTime() === fullEnd.getTime();
+  const isDefaultView = range[0].getTime() === defaultStart.getTime() && range[1].getTime() === defaultEnd.getTime();
 
   const t0 = range[0].getTime();
   const t1raw = range[1].getTime();
@@ -346,7 +401,7 @@ export function TimelineClient({
             if (end < pdt0 || start > pdt1) return false;
             const overlapStart = Math.max(start, pdt0);
             const overlapEnd = Math.min(end, pdt1);
-            const widthPx = ((overlapEnd - overlapStart) / pRangeMs) * plotWidth;
+            const widthPx = Math.max(((overlapEnd - overlapStart) / pRangeMs) * plotWidth, MIN_ARC_WIDTH_PX);
             return widthPx > SHOW_THRESHOLD_PX;
           })
           .map((b) => b.name)
@@ -358,7 +413,7 @@ export function TimelineClient({
       const { start, end } = span(b);
       const overlapStart = Math.max(start, dt0);
       const overlapEnd = Math.min(end, dt1);
-      const widthPx = ((overlapEnd - overlapStart) / rangeMs) * plotWidth;
+      const widthPx = Math.max(((overlapEnd - overlapStart) / rangeMs) * plotWidth, MIN_ARC_WIDTH_PX);
       const wasVisible = previouslyVisibleNames.has(b.name);
       return wasVisible ? widthPx > HIDE_THRESHOLD_PX : widthPx > SHOW_THRESHOLD_PX;
     });
@@ -433,7 +488,8 @@ export function TimelineClient({
       const amplitude = amplitudeForTier(tier);
       const mainY = CHART_MAIN_Y;
       const yPlateau = mainY + dir * amplitude;
-      const path = branchArcPath(xStart, xEnd, mainY, yPlateau);
+      const isOpen = !b.mergedAt;
+      const path = branchArcPath(xStart, xEnd, mainY, yPlateau, 36, isOpen);
       const rise = Math.min(36, Math.max(10, (xEnd - xStart) / 3));
       const plateauStart = xStart + rise;
       const plateauEnd = Math.max(plateauStart, xEnd - rise);
@@ -452,6 +508,7 @@ export function TimelineClient({
         textColor,
         strokeWidth: isSelected ? 3 : dimAll ? 1.5 : 2,
         path,
+        isOpen,
         xStart,
         xEnd,
         yPlateau,
@@ -575,6 +632,44 @@ export function TimelineClient({
     }
     setDragStart(null);
     setDragCurrent(null);
+  }
+
+  // Scroll-to-zoom: zooms toward whatever timestamp is under the cursor,
+  // same idea as a map. Deliberately bypasses applyRange/history — this
+  // fires many times a second mid-gesture, and "back" stepping through
+  // dozens of wheel-tick snapshots would be useless; history is reserved
+  // for discrete jumps (presets, drag-select). Range-driven data refetching
+  // is already debounced (see the effect below), so this is cheap even at
+  // native wheel-event rates.
+  const WHEEL_ZOOM_STEP = 0.15;
+  const MIN_RANGE_MS = DAY_MS;
+  function onWheelZoom(e: React.WheelEvent<SVGRectElement>) {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * WIDTH;
+    const anchorMs = xInvert(x);
+
+    const curSpan = range[1].getTime() - range[0].getTime();
+    const maxSpan = fullEnd.getTime() - fullStart.getTime();
+    const factor = e.deltaY < 0 ? 1 - WHEEL_ZOOM_STEP : 1 + WHEEL_ZOOM_STEP;
+    const nextSpan = Math.min(Math.max(curSpan * factor, MIN_RANGE_MS), maxSpan);
+
+    // Keep the point under the cursor fixed while the span shrinks/grows
+    // around it, then clamp the window back inside the repo's real range.
+    const anchorRatio = curSpan === 0 ? 0.5 : (anchorMs - range[0].getTime()) / curSpan;
+    let nextStart = anchorMs - nextSpan * anchorRatio;
+    let nextEnd = nextStart + nextSpan;
+    if (nextStart < fullStart.getTime()) {
+      nextStart = fullStart.getTime();
+      nextEnd = nextStart + nextSpan;
+    }
+    if (nextEnd > fullEnd.getTime()) {
+      nextEnd = fullEnd.getTime();
+      nextStart = nextEnd - nextSpan;
+    }
+    nextStart = Math.max(nextStart, fullStart.getTime());
+
+    setRange([new Date(nextStart), new Date(nextEnd)]);
   }
 
   async function onCommitClick(sha: string | null) {
@@ -751,9 +846,10 @@ export function TimelineClient({
         style={{ backgroundColor: palette.surface }}
       >
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[1000px] w-full select-none">
-          {/* drag-to-zoom hit area — rendered first (i.e. underneath) so
-              clicks on branches/commits/releases painted after it take
-              priority; only genuinely empty space falls through to this. */}
+          {/* drag-to-zoom + scroll-to-zoom hit area — rendered first (i.e.
+              underneath) so clicks on branches/commits/releases painted
+              after it take priority; only genuinely empty space falls
+              through to this. */}
           <rect
             x={PAD_X}
             y={16}
@@ -765,6 +861,7 @@ export function TimelineClient({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            onWheel={onWheelZoom}
           />
 
           {/* hairline month/quarter gridlines — time reference only */}
@@ -805,8 +902,14 @@ export function TimelineClient({
             return (
             <g key={i} className="cursor-pointer" onClick={() => onBranchClick(l.raw)}>
               <path d={l.path} fill="none" stroke={l.color} strokeWidth={l.strokeWidth} />
-              {/* merge point marker where the branch rejoins main */}
-              <circle cx={l.xEnd} cy={MAIN_Y} r={3} fill={l.color} />
+              {l.isOpen ? (
+                // Still open — a pulsing dot at the plateau (not the main
+                // line) marks "ongoing," not a rejoin that hasn't happened.
+                <circle cx={l.xEnd} cy={l.yPlateau} r={3} fill={l.color} className="animate-pulse" />
+              ) : (
+                // merge point marker where the branch rejoins main
+                <circle cx={l.xEnd} cy={MAIN_Y} r={3} fill={l.color} />
+              )}
               <rect
                 x={pillLeft}
                 y={pillTop}

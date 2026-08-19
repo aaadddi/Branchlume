@@ -178,14 +178,19 @@ type PullRequestsPage = {
   };
 };
 
-/** A branch's diverge/rejoin span, derived from its merged PR — see branches.ts. */
+/**
+ * A branch's diverge/(re)join span, derived from its PR — see branches.ts.
+ * `mergedAt` is null for a still-open PR: the branch hasn't rejoined
+ * anything yet, so its lane renders as ongoing (through "now") rather than
+ * ending at a merge point that hasn't happened.
+ */
 export type BranchSpine = {
   name: string;
   baseSha: string | null;
   baseRefName: string | null;
   headSha: string | null;
   createdAt: Date;
-  mergedAt: Date;
+  mergedAt: Date | null;
   commitCount: number;
   uniqueAuthors: number;
 };
@@ -195,8 +200,15 @@ export type BranchSpine = {
 // size bounded — unique_authors is an approximation for PRs bigger than this.
 const AUTHOR_SAMPLE_SIZE = 100;
 
-/** Recently merged PRs, newest-first. Caller filters by `since` client-side. */
-export async function fetchMergedPRs(
+/**
+ * Open and merged PRs, newest-first — the source for both merge events
+ * (open PRs produce none, only ever from the `mergedAt` subset below) and
+ * every branch lane the timeline draws (both, since an unmerged branch is
+ * still a real lane — see BranchSpine). Caller filters events by `since`
+ * client-side. Closed-without-merging PRs are deliberately excluded: no
+ * meaningful diverge/rejoin shape to draw for a branch that never landed.
+ */
+export async function fetchPRBranches(
   octokit: Octokit,
   owner: string,
   name: string,
@@ -207,7 +219,7 @@ export async function fetchMergedPRs(
       query ($owner: String!, $name: String!, $pageSize: Int!, $authorSampleSize: Int!) {
         repository(owner: $owner, name: $name) {
           pullRequests(
-            states: MERGED
+            states: [OPEN, MERGED]
             first: $pageSize
             orderBy: { field: UPDATED_AT, direction: DESC }
           ) {
@@ -247,7 +259,8 @@ export async function fetchMergedPRs(
     { owner, name, pageSize, authorSampleSize: AUTHOR_SAMPLE_SIZE }
   );
 
-  const merged = page.repository.pullRequests.nodes.filter((pr) => pr.mergedAt);
+  const prs = page.repository.pullRequests.nodes;
+  const merged = prs.filter((pr) => pr.mergedAt);
 
   const events: NormalizedEvent[] = merged.map((pr) => ({
     type: "pr_merged",
@@ -266,7 +279,9 @@ export async function fetchMergedPRs(
   // PR createdAt/commit count approximate the branch's real lifespan/size
   // (we don't walk each branch's own commit history — too many extra API
   // calls per repo) — good enough for the significance score and lane span.
-  const branches: BranchSpine[] = merged.map((pr) => {
+  // Every fetched PR (open or merged) gets a spine, not just merged — an
+  // open branch is a real lane, just one still growing toward "now".
+  const branches: BranchSpine[] = prs.map((pr) => {
     const authorIds = new Set(
       pr.commits.nodes.map((n) => n.commit.author?.user?.login ?? n.commit.author?.email ?? "unknown")
     );
@@ -276,9 +291,10 @@ export async function fetchMergedPRs(
       baseRefName: pr.baseRefName,
       // headRefOid is null once the branch is deleted (the common case after
       // merge) — fall back to the merge commit itself as the head marker.
+      // Always present for a still-open PR (the branch hasn't been deleted).
       headSha: pr.headRefOid ?? pr.mergeCommit?.oid ?? null,
       createdAt: new Date(pr.createdAt),
-      mergedAt: new Date(pr.mergedAt as string),
+      mergedAt: pr.mergedAt ? new Date(pr.mergedAt) : null,
       commitCount: pr.commits.totalCount,
       uniqueAuthors: authorIds.size,
     };
