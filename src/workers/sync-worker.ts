@@ -26,7 +26,43 @@ const MAX_PAGES_PER_RUN = 20;
 
 const EPOCH = new Date(0);
 
+/**
+ * Dispatches on job.data.mode. "pr-only" is the lightweight path enqueued
+ * by pull_request/pull_request_review/check_suite webhooks (see
+ * enqueuePullRequestOnlySync, lib/queue.ts) — those only ever need
+ * PullRequest rows refreshed, not a full commit-history walk. Everything
+ * else (manual sync, add-repo, the resync-scan poller, push webhooks)
+ * still runs the full sync.
+ */
 async function processRepoSync(job: Job<RepoSyncJobData>) {
+  if (job.data.mode === "pr-only") return processPullRequestOnlySync(job);
+  return processFullSync(job);
+}
+
+/**
+ * No lock (see enqueuePullRequestOnlySync's doc comment — upsertPullRequests
+ * is a safe-to-race natural-key upsert), no lastSyncedAt/lastSyncedCursor
+ * write (this isn't "a sync completed," it's a narrow refresh layered on
+ * top of whatever the last full sync established), no lastSyncError on
+ * failure (a transient hiccup here shouldn't flip the repo to "Failed" when
+ * the actual commit/branch data is fine) — see createSyncWorker's
+ * completed/failed handlers, both gated on job.data.mode for exactly this.
+ */
+async function processPullRequestOnlySync(job: Job<RepoSyncJobData>) {
+  const repo = await prisma.repo.findUniqueOrThrow({ where: { id: job.data.repoId } });
+  const token = await resolveSyncToken(repo, job.data.syncAsUserId);
+  if (!token) {
+    throw new UnrecoverableError(
+      `no usable GitHub token for ${repo.owner}/${repo.name} (no installation, no per-user token from any account with access)`
+    );
+  }
+  const octokit = getOctokit(token);
+  const prSnapshots = await fetchPullRequests(octokit, repo.owner, repo.name);
+  await upsertPullRequests(repo.id, prSnapshots);
+  return { prOnly: true };
+}
+
+async function processFullSync(job: Job<RepoSyncJobData>) {
   const repo = await prisma.repo.findUniqueOrThrow({
     where: { id: job.data.repoId },
   });
@@ -192,6 +228,12 @@ export function createSyncWorker() {
 
   worker.on("failed", (job, err) => {
     if (!job) return;
+    // A pr-only job never acquired the lock (see enqueuePullRequestOnlySync)
+    // — releasing it here could release a concurrent full sync's real lock
+    // instead. Its failure also shouldn't flip the repo to "Failed": the
+    // commit/branch data a full sync established is still fine, only the PR
+    // refresh itself hiccuped.
+    if (job.data.mode === "pr-only") return;
     job
       .isFailed()
       .then(async (terminallyFailed) => {
