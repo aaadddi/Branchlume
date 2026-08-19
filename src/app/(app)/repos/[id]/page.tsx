@@ -4,7 +4,15 @@ import { triggerManualSync, repoSyncStatus } from "@/lib/repos";
 import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
+import { CommitsPanel } from "@/components/timeline/commits-panel";
+import { ContributorsPanel } from "@/components/timeline/contributors-panel";
+import { IssuesPanel } from "@/components/timeline/issues-panel";
 import { RepoShell } from "@/components/repo-shell";
+
+const RECENT_COMMITS_LIMIT = 8;
+const CONTRIBUTORS_LIMIT = 6;
+const OPEN_ISSUES_LIMIT = 6;
+const COMMIT_BRANCH_TABS = 3;
 
 async function resync(repoId: string, syncAsUserId: string) {
   "use server";
@@ -83,7 +91,8 @@ export default async function RepoTimeline({
     );
   }
 
-  const [branches, releases, initialBuckets, pullRequests] = await Promise.all([
+  const [branches, releases, initialBuckets, pullRequests, recentMainCommits, contributorRows, authors, openIssues] =
+    await Promise.all([
     prisma.branch.findMany({
       where: { repoId: id },
       orderBy: { significanceScore: "desc" },
@@ -126,6 +135,27 @@ export default async function RepoTimeline({
         changedFiles: true,
       },
     }),
+    // Default-branch commits only — feature-branch commits aren't eagerly
+    // synced (see CommitsPanel), lazy-fetched client-side on demand instead.
+    prisma.event.findMany({
+      where: { repoId: id, type: { in: ["commit", "merge"] } },
+      orderBy: { timestamp: "desc" },
+      take: RECENT_COMMITS_LIMIT,
+      select: { sha: true, messageSummary: true, authorLogin: true, authorName: true, authorAvatarUrl: true, timestamp: true },
+    }),
+    prisma.event.groupBy({
+      by: ["authorLogin"],
+      where: { repoId: id, type: { in: ["commit", "merge"] }, authorLogin: { not: null } },
+      _count: { _all: true },
+      _max: { timestamp: true },
+    }),
+    prisma.author.findMany({ where: { repoId: id }, select: { login: true, name: true, avatarUrl: true } }),
+    prisma.issue.findMany({
+      where: { repoId: id, state: "open" },
+      orderBy: { updatedAt: "desc" },
+      take: OPEN_ISSUES_LIMIT,
+      select: { number: true, title: true, authorLogin: true, labels: true, commentCount: true, updatedAt: true },
+    }),
   ]);
 
   // If a branch name was reused (rare, but possible after delete+recreate),
@@ -135,6 +165,27 @@ export default async function RepoTimeline({
     const existing = prByBranch.get(pr.headRefName);
     if (!existing || pr.updatedAt > existing.updatedAt) prByBranch.set(pr.headRefName, pr);
   }
+
+  const nameByLogin = new Map(authors.map((a) => [a.login, a.name]));
+  const avatarByLogin = new Map(authors.map((a) => [a.login, a.avatarUrl]));
+  const contributors = contributorRows
+    .map((r) => ({
+      login: r.authorLogin as string,
+      name: nameByLogin.get(r.authorLogin as string) ?? null,
+      avatarUrl: avatarByLogin.get(r.authorLogin as string) ?? null,
+      commitCount: r._count._all,
+      lastContribution: r._max.timestamp as Date,
+    }))
+    .sort((a, b) => b.commitCount - a.commitCount)
+    .slice(0, CONTRIBUTORS_LIMIT);
+
+  // Most-significant open branches other than the default one — that one's
+  // already covered by recentMainCommits (server-rendered, no fetch needed).
+  const commitBranchTabs = branches
+    .filter((b) => !b.mergedAt)
+    .slice(0, COMMIT_BRANCH_TABS)
+    .map((b) => b.name);
+  const defaultBranchLabel = branches[0]?.baseRefName ?? "main";
 
   return (
     <RepoShell
@@ -184,6 +235,32 @@ export default async function RepoTimeline({
           timestamp: r.timestamp.toISOString(),
         }))}
       />
+
+      <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="lg:col-span-2">
+            <CommitsPanel
+              repoId={id}
+              owner={repo.owner}
+              repoName={repo.name}
+              defaultBranchLabel={defaultBranchLabel}
+              mainCommits={recentMainCommits.map((c) => ({
+                sha: c.sha,
+                messageSummary: c.messageSummary,
+                authorLogin: c.authorLogin,
+                authorName: c.authorName,
+                authorAvatarUrl: c.authorAvatarUrl,
+                timestamp: c.timestamp.toISOString(),
+              }))}
+              otherBranches={commitBranchTabs}
+            />
+          </div>
+          <div className="flex flex-col gap-4">
+            <ContributorsPanel repoId={id} contributors={contributors} />
+            <IssuesPanel repoId={id} owner={repo.owner} repoName={repo.name} issues={openIssues} />
+          </div>
+        </div>
+      </div>
     </RepoShell>
   );
 }

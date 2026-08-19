@@ -115,11 +115,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // so overlapping branches never share a row and cross each other. Rows are
 // capped at MAX_TIERS per side, however many branches overlap — the rest
 // fold into "+N" badges instead of ever making the chart taller.
-const TOP_MARGIN = 44;
-const BOTTOM_MARGIN = 66;
-const BASE_AMPLITUDE = 80;
-const AMPLITUDE_STEP = 55;
-const LABEL_MARGIN = 32;
+//
+// Scaled down from the original 44/66/80/55/32 (~554px tall) to ~396px —
+// the timeline is one panel among several on the repo page now (commits,
+// contributors, issues), not the sole focus, so it gives up some height
+// without losing tier capacity (MAX_TIERS unchanged).
+const TOP_MARGIN = 32;
+const BOTTOM_MARGIN = 48;
+const BASE_AMPLITUDE = 56;
+const AMPLITUDE_STEP = 38;
+const LABEL_MARGIN = 26;
 const ROW_GAP_PX = 14;
 const MAX_TIERS = 3;
 const amplitudeForTier = (tier: number) => BASE_AMPLITUDE + tier * AMPLITUDE_STEP;
