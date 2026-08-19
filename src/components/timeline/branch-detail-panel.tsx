@@ -21,6 +21,8 @@ type Contributor = {
   count: number;
 };
 
+type AheadBehind = { aheadBy: number; behindBy: number };
+
 const PAGE_SIZE = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -44,6 +46,7 @@ export function BranchDetailPanel({
 }) {
   const [commits, setCommits] = useState<BranchCommit[] | null>(null);
   const [contributors, setContributors] = useState<Contributor[] | null>(null);
+  const [aheadBehind, setAheadBehind] = useState<AheadBehind | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedAuthor, setSelectedAuthor] = useState<string | null>(null);
@@ -63,6 +66,7 @@ export function BranchDetailPanel({
       .then((data) => {
         setCommits(data.commits);
         setContributors(data.contributors);
+        setAheadBehind(data.aheadBehind);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "failed to load"))
       .finally(() => setLoading(false));
@@ -157,7 +161,15 @@ export function BranchDetailPanel({
         <StatCard value={branch.commitCount} label="Commits" />
         <StatCard value={contributorCount} label="Contributors" />
         <StatCard value={`${lifespanDays}d`} label="Lifespan" />
-        <StatCard value={isMerged ? `${lifespanDays}d` : "—"} label="Time to merge" />
+        {isMerged ? (
+          <StatCard value={`${lifespanDays}d`} label="Time to merge" />
+        ) : (
+          <StatCard
+            value={loading ? "—" : (aheadBehind?.behindBy ?? "—")}
+            label="Behind main"
+            valueColor={aheadBehind && aheadBehind.behindBy > 0 ? "var(--warning)" : undefined}
+          />
+        )}
       </div>
 
       {error && <p className="px-6 pb-4 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
@@ -273,10 +285,12 @@ export function BranchDetailPanel({
   );
 }
 
-function StatCard({ value, label }: { value: string | number; label: string }) {
+function StatCard({ value, label, valueColor }: { value: string | number; label: string; valueColor?: string }) {
   return (
     <div className="rounded-xl border border-border bg-surface-sunken px-4 py-3">
-      <div className="font-mono text-xl font-semibold">{value}</div>
+      <div className="font-mono text-xl font-semibold" style={valueColor ? { color: valueColor } : undefined}>
+        {value}
+      </div>
       <div className="mt-0.5 text-[10px] uppercase tracking-wide text-muted">{label}</div>
     </div>
   );

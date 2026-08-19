@@ -21,6 +21,8 @@ type CompareResponse = {
     author: { login: string; avatar_url: string } | null;
     parents: Array<{ sha: string }>;
   }>;
+  ahead_by: number;
+  behind_by: number;
 };
 
 export async function GET(
@@ -45,22 +47,48 @@ export async function GET(
   }
   if (!branch) return NextResponse.json({ error: "branch not found" }, { status: 404 });
   if (!branch.baseSha || !branch.headSha) {
-    return NextResponse.json({ commits: [], contributors: [] });
-  }
-
-  const cacheKey = CACHE_KEY(repo.owner, repo.name, branchName);
-  const cached = await redis.get(cacheKey);
-  if (cached) {
-    return NextResponse.json(JSON.parse(cached), { headers: { "X-Cache": "hit" } });
+    return NextResponse.json({ commits: [], contributors: [], aheadBehind: null });
   }
 
   const token = await resolveSyncToken(repo, userId);
   const octokit = getOctokit(token);
-  const res = await octokit.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
-    owner: repo.owner,
-    repo: repo.name,
-    basehead: `${branch.baseSha}...${branch.headSha}`,
-  });
+
+  // Ahead/behind vs. main right now — not the cached-forever payload below.
+  // baseSha...headSha (cached) answers "what did this branch add since it
+  // diverged," a fixed historical comparison. This is a different question
+  // ("how stale is this branch relative to where main is *today*") that
+  // moves every time main gets a new commit, so it's fetched fresh on every
+  // panel open rather than baked into the cache. Only worth asking for an
+  // open branch — merged history isn't something you'd act on by rebasing.
+  // baseRefName (a ref name, e.g. "main") resolves to main's current tip;
+  // baseSha (a fixed commit) would not.
+  const aheadBehindPromise =
+    !branch.mergedAt && branch.baseRefName
+      ? octokit
+          .request("GET /repos/{owner}/{repo}/compare/{basehead}", {
+            owner: repo.owner,
+            repo: repo.name,
+            basehead: `${branch.baseRefName}...${branch.headSha}`,
+          })
+          .then((r) => ({ aheadBy: r.data.ahead_by, behindBy: r.data.behind_by }))
+          .catch(() => null)
+      : Promise.resolve(null);
+
+  const cacheKey = CACHE_KEY(repo.owner, repo.name, branchName);
+  const cached = await redis.get(cacheKey);
+  if (cached) {
+    const aheadBehind = await aheadBehindPromise;
+    return NextResponse.json({ ...JSON.parse(cached), aheadBehind }, { headers: { "X-Cache": "hit" } });
+  }
+
+  const [res, aheadBehind] = await Promise.all([
+    octokit.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
+      owner: repo.owner,
+      repo: repo.name,
+      basehead: `${branch.baseSha}...${branch.headSha}`,
+    }),
+    aheadBehindPromise,
+  ]);
   const compare = res.data as CompareResponse;
 
   // Compare API returns commits oldest-first; a commit list reads newest-first.
@@ -91,5 +119,5 @@ export async function GET(
   const payload = { commits, contributors };
   await redis.set(cacheKey, JSON.stringify(payload));
 
-  return NextResponse.json(payload, { headers: { "X-Cache": "miss" } });
+  return NextResponse.json({ ...payload, aheadBehind }, { headers: { "X-Cache": "miss" } });
 }
