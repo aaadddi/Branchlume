@@ -1,26 +1,32 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getSyncedReposForUser } from "@/lib/repos";
+import { getSyncHealthForUser, getStaleBranchesForUser } from "@/lib/dashboard-queries";
+import { getTopBranchesByRepo } from "@/lib/repo-cards";
+import {
+  getWidgetConfigForUser,
+  setWidgetEnabled,
+  pinRepoForUser,
+  unpinRepoForUser,
+  type SingletonWidgetType,
+} from "@/lib/dashboard-widgets";
 import { daysAgo, relativeTime } from "@/lib/format";
 import { computeTrend, type DailyPoint } from "@/lib/trend";
-import { repoIconColor } from "@/lib/repo-color";
-import { StatusPill, type SyncStatus } from "@/components/status-pill";
-import { CheckBadge, ReviewBadge } from "@/components/pr-badges";
-import { Sparkline } from "@/components/sparkline";
+import { DashboardCustomizePanel } from "@/components/dashboard/customize-panel";
+import { ReposWidget, type RepoSummary } from "@/components/dashboard/repos-widget";
+import { NeedsAttentionWidget, type AttentionPR } from "@/components/dashboard/needs-attention-widget";
+import { OpenPRsWidget, type OpenPR } from "@/components/dashboard/open-prs-widget";
+import { ActivityWidget, type ActivityEvent } from "@/components/dashboard/activity-widget";
+import { OverviewWidget } from "@/components/dashboard/overview-widget";
+import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
+import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
+import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
 
 const TREND_DAYS = 14;
-const STALE_DAYS = 14;
+const STALE_PR_DAYS = 14;
 const ACTIVITY_LIMIT = 6;
-
-const EVENT_VERB: Record<string, string> = {
-  commit: "pushed a commit to",
-  merge: "merged into",
-  branch_created: "opened a branch on",
-  pr_merged: "merged a pull request on",
-  release_tag: "tagged a release on",
-};
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -29,11 +35,41 @@ function greeting(): string {
   return "Good evening";
 }
 
+async function toggleWidgetAction(type: SingletonWidgetType, enabled: boolean) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  await setWidgetEnabled(session.user.id, type, enabled);
+  revalidatePath("/dashboard");
+}
+
+async function pinRepoAction(formData: FormData) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  const repoId = formData.get("repoId") as string | null;
+  if (!repoId) return;
+  await pinRepoForUser(session.user.id, repoId);
+  revalidatePath("/dashboard");
+}
+
+async function unpinRepoAction(repoId: string) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  await unpinRepoForUser(session.user.id, repoId);
+  revalidatePath("/dashboard");
+}
+
 export default async function Dashboard() {
   const session = await auth();
   if (!session?.user) redirect("/");
+  const userId = session.user.id;
 
-  const repos = await getSyncedReposForUser(session.user.id);
+  // Archived repos live on the Manage Repos page and the sidebar's
+  // "Archived" section, not here — excluded before repoIds so every
+  // downstream stat (branches, PRs, activity feed) ignores them too.
+  const repos = (await getSyncedReposForUser(userId)).filter((r) => !r.archivedAt);
   const repoIds = repos.map((r) => r.repoId);
   const firstName = (session.user.name ?? session.user.email ?? "there").split(" ")[0];
   const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
@@ -52,68 +88,88 @@ export default async function Dashboard() {
     );
   }
 
-  const [openBranches, branchCounts, commitCounts, lastEvents, dailyAggregates, recentEvents, authors, openPRs] =
-    await Promise.all([
-      prisma.branch.findMany({ where: { repoId: { in: repoIds } }, select: { mergedAt: true } }),
-      prisma.branch.groupBy({ by: ["repoId"], where: { repoId: { in: repoIds } }, _count: { _all: true } }),
-      prisma.event.groupBy({
-        by: ["repoId"],
-        where: { repoId: { in: repoIds }, type: { in: ["commit", "merge"] } },
-        _count: { _all: true },
-      }),
-      Promise.all(
-        repoIds.map((id) =>
-          prisma.event.findFirst({
-            where: { repoId: id, type: { in: ["commit", "merge"] } },
-            orderBy: { timestamp: "desc" },
-            select: { timestamp: true },
-          })
-        )
-      ),
-      prisma.aggregate.findMany({
-        where: { repoId: { in: repoIds }, granularity: "day", bucketStart: { gte: daysAgo(TREND_DAYS) } },
-        orderBy: { bucketStart: "asc" },
-        select: { bucketStart: true, commitCount: true },
-      }),
-      prisma.event.findMany({
-        where: { repoId: { in: repoIds }, type: { in: ["commit", "merge", "pr_merged", "release_tag"] } },
-        orderBy: { timestamp: "desc" },
-        take: ACTIVITY_LIMIT,
-        select: {
-          id: true,
-          type: true,
-          authorLogin: true,
-          authorName: true,
-          messageSummary: true,
-          timestamp: true,
-          repo: { select: { id: true, owner: true, name: true } },
-        },
-      }),
-      prisma.author.findMany({ where: { repoId: { in: repoIds } }, select: { login: true, email: true } }),
-      prisma.pullRequest.findMany({
-        where: { repoId: { in: repoIds }, state: "open" },
-        orderBy: { updatedAt: "desc" },
-        select: {
-          number: true,
-          title: true,
-          authorLogin: true,
-          isDraft: true,
-          updatedAt: true,
-          reviewDecision: true,
-          checkStatus: true,
-          repo: { select: { id: true, owner: true, name: true } },
-        },
-      }),
-    ]);
+  const widgetConfig = await getWidgetConfigForUser(userId);
+  const pinnedIds = widgetConfig.pinnedRepoIds.filter((id) => repoIds.includes(id));
+
+  const [
+    openBranches,
+    branchCounts,
+    commitCounts,
+    lastEvents,
+    dailyAggregates,
+    recentEvents,
+    authors,
+    openPRs,
+    syncHealthRepos,
+    staleBranches,
+    pinnedBranchesMap,
+  ] = await Promise.all([
+    prisma.branch.findMany({ where: { repoId: { in: repoIds } }, select: { mergedAt: true } }),
+    prisma.branch.groupBy({ by: ["repoId"], where: { repoId: { in: repoIds } }, _count: { _all: true } }),
+    prisma.event.groupBy({
+      by: ["repoId"],
+      where: { repoId: { in: repoIds }, type: { in: ["commit", "merge"] } },
+      _count: { _all: true },
+    }),
+    Promise.all(
+      repoIds.map((id) =>
+        prisma.event.findFirst({
+          where: { repoId: id, type: { in: ["commit", "merge"] } },
+          orderBy: { timestamp: "desc" },
+          select: { timestamp: true },
+        })
+      )
+    ),
+    prisma.aggregate.findMany({
+      where: { repoId: { in: repoIds }, granularity: "day", bucketStart: { gte: daysAgo(TREND_DAYS) } },
+      orderBy: { bucketStart: "asc" },
+      select: { bucketStart: true, commitCount: true },
+    }),
+    prisma.event.findMany({
+      where: { repoId: { in: repoIds }, type: { in: ["commit", "merge", "pr_merged", "release_tag"] } },
+      orderBy: { timestamp: "desc" },
+      take: ACTIVITY_LIMIT,
+      select: {
+        id: true,
+        type: true,
+        authorLogin: true,
+        authorName: true,
+        messageSummary: true,
+        timestamp: true,
+        repo: { select: { id: true, owner: true, name: true } },
+      },
+    }),
+    prisma.author.findMany({ where: { repoId: { in: repoIds } }, select: { login: true, email: true } }),
+    prisma.pullRequest.findMany({
+      where: { repoId: { in: repoIds }, state: "open" },
+      orderBy: { updatedAt: "desc" },
+      select: {
+        number: true,
+        title: true,
+        authorLogin: true,
+        isDraft: true,
+        updatedAt: true,
+        reviewDecision: true,
+        checkStatus: true,
+        repo: { select: { id: true, owner: true, name: true } },
+      },
+    }),
+    widgetConfig.enabled.sync_health ? getSyncHealthForUser(userId) : Promise.resolve([]),
+    widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
+    pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
+  ]);
 
   const branchCountByRepo = new Map(branchCounts.map((b) => [b.repoId, b._count._all]));
   const commitCountByRepo = new Map(commitCounts.map((c) => [c.repoId, c._count._all]));
   const totalOpenBranches = openBranches.filter((b) => !b.mergedAt).length;
   const totalContributors = new Set(authors.map((a) => a.login ?? a.email ?? "unknown")).size;
 
-  const repoSummaries = repos
+  const repoSummaries: RepoSummary[] = repos
     .map((r, i) => ({
-      ...r,
+      repoId: r.repoId,
+      owner: r.owner,
+      name: r.name,
+      status: r.status,
       lastActivity: lastEvents[i]?.timestamp ?? null,
       branchCount: branchCountByRepo.get(r.repoId) ?? 0,
       commitCount: commitCountByRepo.get(r.repoId) ?? 0,
@@ -133,158 +189,101 @@ export default async function Dashboard() {
     .reduce((sum, p) => sum + p.value, 0);
   const trend = computeTrend(trendPoints);
 
-  const attentionReasons = new Map(openPRs.map((pr) => [pr, prAttentionReason(pr)]));
-  const needsAttentionPRs = openPRs.filter((pr) => attentionReasons.get(pr) !== null);
+  const activityEvents: ActivityEvent[] = recentEvents.map((e) => ({
+    id: e.id,
+    type: e.type,
+    authorLogin: e.authorLogin,
+    authorName: e.authorName,
+    messageSummary: e.messageSummary,
+    timestamp: e.timestamp,
+    repoId: e.repo.id,
+    owner: e.repo.owner,
+    name: e.repo.name,
+  }));
+
+  const openPRItems: OpenPR[] = openPRs.map((pr) => ({
+    repoId: pr.repo.id,
+    owner: pr.repo.owner,
+    name: pr.repo.name,
+    number: pr.number,
+    title: pr.title,
+    isDraft: pr.isDraft,
+    authorLogin: pr.authorLogin,
+    updatedAt: pr.updatedAt,
+    checkStatus: pr.checkStatus,
+    reviewDecision: pr.reviewDecision,
+  }));
+
+  const attentionPRs: AttentionPR[] = openPRs
+    .map((pr) => ({ pr, reason: prAttentionReason(pr) }))
+    .filter((x): x is { pr: (typeof openPRs)[number]; reason: NonNullable<ReturnType<typeof prAttentionReason>> } => x.reason !== null)
+    .map(({ pr, reason }) => ({
+      repoId: pr.repo.id,
+      owner: pr.repo.owner,
+      name: pr.repo.name,
+      number: pr.number,
+      title: pr.title,
+      reason,
+    }));
+
+  const pinnedRepos: PinnedRepoCard[] = repos
+    .filter((r) => pinnedIds.includes(r.repoId))
+    .map((r) => ({
+      repoId: r.repoId,
+      owner: r.owner,
+      name: r.name,
+      status: r.status,
+      branches: pinnedBranchesMap.get(r.repoId) ?? [],
+      commitCount: commitCountByRepo.get(r.repoId) ?? 0,
+      branchCount: branchCountByRepo.get(r.repoId) ?? 0,
+    }));
+  const availableToPin = repos.filter((r) => !pinnedIds.includes(r.repoId));
 
   return (
     <div className="p-6 sm:p-10">
-      <Header firstName={firstName} today={today} />
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <Header firstName={firstName} today={today} />
+        <DashboardCustomizePanel enabled={widgetConfig.enabled} toggleAction={toggleWidgetAction} />
+      </div>
 
-      <div className="mt-6 rounded-2xl border border-border bg-surface p-5 shadow-card sm:p-6">
-        <Section title="Repositories" first>
-          {repoSummaries.map((r) => (
-            <Link
-              key={r.repoId}
-              href={`/repos/${r.repoId}`}
-              className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 hover:bg-surface-sunken"
-            >
-              <span
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold text-white"
-                style={{ backgroundColor: repoIconColor(`${r.owner}/${r.name}`) }}
-              >
-                {r.name.slice(0, 1).toUpperCase()}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-foreground">
-                  {r.owner}/{r.name}
-                </div>
-                <div className="truncate text-xs text-muted-faint">
-                  {r.branchCount} branches · {r.commitCount} commits ·{" "}
-                  {r.lastActivity ? `active ${relativeTime(r.lastActivity)}` : "no activity yet"}
-                </div>
-              </div>
-              <StatusPill status={r.status as SyncStatus} />
-            </Link>
-          ))}
-        </Section>
-
-        <Section title="Needs attention">
-          {needsAttentionPRs.length === 0 ? (
-            <p className="py-2 text-sm text-muted-faint">Everything&rsquo;s active &mdash; nice.</p>
-          ) : (
-            needsAttentionPRs.map((pr) => (
-              <Link
-                key={`${pr.repo.id}-${pr.number}`}
-                href={`/repos/${pr.repo.id}`}
-                className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 hover:bg-surface-sunken"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-foreground">{pr.title}</div>
-                  <div className="truncate text-xs text-muted-faint">
-                    {pr.repo.owner}/{pr.repo.name} #{pr.number}
-                  </div>
-                </div>
-                {(() => {
-                  const reason = attentionReasons.get(pr)!;
-                  return (
-                    <span
-                      className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                      style={{ backgroundColor: reason.soft, color: reason.color }}
-                    >
-                      {reason.label}
-                    </span>
-                  );
-                })()}
-              </Link>
-            ))
-          )}
-        </Section>
-
-        <Section title="Open pull requests">
-          {openPRs.length === 0 ? (
-            <p className="py-2 text-sm text-muted-faint">Nothing open right now.</p>
-          ) : (
-            openPRs.map((pr) => (
-              <Link
-                key={`${pr.repo.id}-${pr.number}`}
-                href={`/repos/${pr.repo.id}`}
-                className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 hover:bg-surface-sunken"
-              >
-                <span
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold text-white"
-                  style={{ backgroundColor: repoIconColor(`${pr.repo.owner}/${pr.repo.name}`) }}
-                >
-                  {pr.repo.name.slice(0, 1).toUpperCase()}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-foreground">
-                    {pr.title}
-                    {pr.isDraft && (
-                      <span className="ml-1.5 rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] font-medium text-muted-faint">
-                        Draft
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-xs text-muted-faint">
-                    {pr.repo.owner}/{pr.repo.name} #{pr.number} · {pr.authorLogin ?? "unknown"} · updated{" "}
-                    {relativeTime(pr.updatedAt)}
-                  </div>
-                </div>
-                <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
-                  <CheckBadge status={pr.checkStatus} />
-                  <ReviewBadge decision={pr.reviewDecision} />
-                </div>
-              </Link>
-            ))
-          )}
-        </Section>
-
-        <Section title="Activity">
-          {recentEvents.length === 0 ? (
-            <p className="py-2 text-sm text-muted-faint">Nothing synced yet.</p>
-          ) : (
-            recentEvents.map((e) => (
-              <div key={e.id} className="flex items-start gap-2.5 border-t border-border py-2 text-sm first:border-t-0">
-                <span
-                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: repoIconColor(`${e.repo.owner}/${e.repo.name}`) }}
-                />
-                <div className="min-w-0 flex-1">
-                  <span className="text-foreground">
-                    {e.authorName ?? e.authorLogin ?? "Someone"} {EVENT_VERB[e.type] ?? "updated"}{" "}
-                    <Link href={`/repos/${e.repo.id}`} className="font-medium hover:underline">
-                      {e.repo.owner}/{e.repo.name}
-                    </Link>
-                  </span>
-                  {e.messageSummary && <p className="truncate text-xs text-muted-faint">{e.messageSummary}</p>}
-                </div>
-                <span className="shrink-0 whitespace-nowrap text-xs text-muted-faint">{relativeTime(e.timestamp)}</span>
-              </div>
-            ))
-          )}
-        </Section>
-
-        <Section title="Repository overview">
-          <div className="flex flex-col gap-4 py-1 sm:flex-row sm:items-center">
-            <div className="flex gap-2 sm:flex-1">
-              <Stat label="Repos" value={repos.length} />
-              <Stat label="Branches" value={totalOpenBranches} />
-              <Stat label="Contributors" value={totalContributors} />
-            </div>
-            <div className="sm:w-56">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-2xl font-semibold text-foreground">{commitsThisWeek}</span>
-                <span className="text-xs text-muted-faint">commits this week</span>
-                {trend.label !== "—" && (
-                  <span className="text-xs" style={{ color: trend.up ? "var(--success)" : "var(--danger)" }}>
-                    {trend.label}
-                  </span>
-                )}
-              </div>
-              <Sparkline id="dashboard-week" points={trendPoints} className="mt-1 w-full" />
-            </div>
+      {/* Grid, not a single full-width stack — a widget only takes the
+          full row when its content actually needs the room (a stat+chart
+          combo, a list that regularly runs long, a card grid of pins).
+          Everything else is one column wide so two short widgets (e.g.
+          "Sync health" saying "nothing to check" and "Stale branches"
+          saying the same) sit side by side instead of each claiming a
+          mostly-empty full-width row. */}
+      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {widgetConfig.enabled.repos && (
+          <div className="lg:col-span-2">
+            <ReposWidget repos={repoSummaries} />
           </div>
-        </Section>
+        )}
+        {widgetConfig.enabled.needs_attention && <NeedsAttentionWidget prs={attentionPRs} />}
+        {widgetConfig.enabled.open_prs && <OpenPRsWidget prs={openPRItems} />}
+        {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
+        {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
+        {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
+        {widgetConfig.enabled.overview && (
+          <div className="lg:col-span-2">
+            <OverviewWidget
+              repoCount={repos.length}
+              branchCount={totalOpenBranches}
+              contributorCount={totalContributors}
+              commitsThisWeek={commitsThisWeek}
+              trend={trend}
+              trendPoints={trendPoints}
+            />
+          </div>
+        )}
+        <div className="lg:col-span-2">
+          <PinnedReposWidget
+            repos={pinnedRepos}
+            availableRepos={availableToPin}
+            pinAction={pinRepoAction}
+            unpinAction={unpinRepoAction}
+          />
+        </div>
       </div>
     </div>
   );
@@ -306,7 +305,7 @@ function prAttentionReason(pr: AttentionablePR): Badge | null {
   if (pr.reviewDecision === "CHANGES_REQUESTED") {
     return { label: "Changes requested", color: "var(--danger)", soft: "var(--danger-soft)" };
   }
-  if (pr.updatedAt.getTime() < daysAgo(STALE_DAYS).getTime()) {
+  if (pr.updatedAt.getTime() < daysAgo(STALE_PR_DAYS).getTime()) {
     return { label: `Stale · ${relativeTime(pr.updatedAt)}`, color: "var(--warning)", soft: "var(--warning-soft)" };
   }
   return null;
@@ -314,7 +313,7 @@ function prAttentionReason(pr: AttentionablePR): Badge | null {
 
 function Header({ firstName, today }: { firstName: string; today: string }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <div className="flex flex-wrap items-baseline gap-2">
       <h1 className="text-2xl font-semibold text-foreground">
         {greeting()}, {firstName}
       </h1>
@@ -322,22 +321,3 @@ function Header({ firstName, today }: { firstName: string; today: string }) {
     </div>
   );
 }
-
-function Section({ title, first, children }: { title: string; first?: boolean; children: React.ReactNode }) {
-  return (
-    <div className={first ? "" : "mt-5 border-t border-border pt-5"}>
-      <div className="pb-1 text-xs font-semibold uppercase tracking-widest text-muted-faint">{title}</div>
-      {children}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="flex-1 rounded-lg bg-surface-sunken px-3 py-2.5 text-center">
-      <div className="text-lg font-semibold text-foreground">{value}</div>
-      <div className="text-[11px] text-muted-faint">{label}</div>
-    </div>
-  );
-}
-

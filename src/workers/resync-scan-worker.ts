@@ -53,13 +53,13 @@ async function scanForDueRepos() {
     // (see the "Repos that fail their first sync are invisible to the
     // scanner forever" issue this fixes).
     prisma.repo.findMany({
-      where: { lastSyncedAt: null },
+      where: { lastSyncedAt: null, archivedAt: null },
       select: { id: true, isPrivate: true, installationId: true },
       orderBy: { createdAt: "asc" },
       take: MAX_REPOS_PER_TICK,
     }),
     prisma.repo.findMany({
-      where: { lastSyncedAt: { not: null } },
+      where: { lastSyncedAt: { not: null }, archivedAt: null },
       select: { id: true, isPrivate: true, installationId: true, lastSyncedAt: true, lastActivityAt: true },
       orderBy: { lastSyncedAt: "asc" },
       take: CANDIDATE_POOL_SIZE,

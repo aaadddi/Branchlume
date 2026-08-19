@@ -4,7 +4,7 @@ import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { repoSyncStatus } from "@/lib/repos";
 
-/** Polled by the dashboard while a just-added repo is still syncing in the background. */
+/** Polled by the dashboard's repo cards and the repo detail page while a repo is still syncing in the background. */
 export async function GET(
   _request: Request,
   ctx: RouteContext<"/api/repos/[id]/status">

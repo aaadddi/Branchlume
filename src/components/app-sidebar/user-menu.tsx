@@ -36,6 +36,13 @@ export function UserMenu({
       {open && (
         <div className="absolute bottom-full left-0 z-20 mb-2 w-max min-w-[180px] rounded-xl border border-border bg-surface p-1.5 shadow-card">
           <Link
+            href="/manage-repos"
+            onClick={() => setOpen(false)}
+            className="block rounded-lg px-3 py-2 text-sm text-foreground hover:bg-surface-sunken"
+          >
+            Manage repos
+          </Link>
+          <Link
             href="/settings"
             onClick={() => setOpen(false)}
             className="block rounded-lg px-3 py-2 text-sm text-foreground hover:bg-surface-sunken"

@@ -52,14 +52,21 @@ export default async function RepoTimeline({
 
   if (!repo.lastSyncedAt || commitCount === 0 || !firstEvent || !lastEvent) {
     return (
-      <RepoShell repo={repo} status={status} topBranches={[]} activeTab="timeline">
+      <RepoShell
+        repo={repo}
+        status={status}
+        lastSyncedAt={repo.lastSyncedAt}
+        archivedAt={repo.archivedAt}
+        topBranches={[]}
+        activeTab="timeline"
+      >
         {status === "failed" ? (
           <div className="rounded-2xl border border-dashed p-8 text-sm" style={{ borderColor: "var(--danger)" }}>
             <p className="font-medium" style={{ color: "var(--danger)" }}>
               Sync failed
             </p>
             {repo.lastSyncError && <p className="mt-1 text-muted">{repo.lastSyncError}</p>}
-            {userId && (
+            {userId && !repo.archivedAt && (
               <form action={resync.bind(null, repo.id, userId)} className="mt-4">
                 <button
                   type="submit"
@@ -71,8 +78,11 @@ export default async function RepoTimeline({
             )}
           </div>
         ) : (
-          <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
-            No data yet &mdash; the sync worker may still be processing this repo.
+          <p className="flex items-center gap-2 rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full" style={{ backgroundColor: "var(--info)" }} />
+            {status === "syncing"
+              ? "Syncing… this page will update on its own once it's done."
+              : "Queued to sync — this page will update on its own once it starts."}
           </p>
         )}
       </RepoShell>
@@ -145,7 +155,14 @@ export default async function RepoTimeline({
   const contributorTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.uniqueAuthors }));
 
   return (
-    <RepoShell repo={repo} status={status} topBranches={branches.slice(0, 4)} activeTab="timeline">
+    <RepoShell
+      repo={repo}
+      status={status}
+      lastSyncedAt={repo.lastSyncedAt}
+      archivedAt={repo.archivedAt}
+      topBranches={branches.slice(0, 4)}
+      activeTab="timeline"
+    >
       <TimelineClient
         repoId={id}
         windowStart={firstEvent.timestamp.toISOString()}
@@ -155,7 +172,7 @@ export default async function RepoTimeline({
         contributorCount={contributorCount}
         commitTrend={commitTrend}
         contributorTrend={contributorTrend}
-        resyncAction={userId ? resync.bind(null, repo.id, userId) : undefined}
+        resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),
           commitCount: b.commitCount,

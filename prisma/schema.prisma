@@ -9,44 +9,49 @@ datasource db {
 }
 
 model Repo {
-  id                String   @id @default(uuid())
-  owner             String
-  name              String
-  isPrivate         Boolean  @default(false) @map("is_private")
+  id               String    @id @default(uuid())
+  owner            String
+  name             String
+  isPrivate        Boolean   @default(false) @map("is_private")
   // Set when this repo was added via a GitHub App installation (required for
   // any private repo) — resolveSyncToken() prefers exchanging this for an
   // installation token over a per-user OAuth token. Nulled by the webhook
   // handler if the installation is removed/suspended, so sync falls back
   // instead of failing forever against a dead installation.
-  installationId    String?  @map("installation_id")
-  lastSyncedCursor  String?  @map("last_synced_cursor")
-  lastSyncedAt      DateTime? @map("last_synced_at")
+  installationId   String?   @map("installation_id")
+  lastSyncedCursor String?   @map("last_synced_cursor")
+  lastSyncedAt     DateTime? @map("last_synced_at")
   // Set when a sync job terminally fails (all retries exhausted, or an
   // UnrecoverableError like "no usable token"); cleared on the next
   // successful sync. repoSyncStatus() compares this against lastSyncedAt to
   // decide whether the most recent attempt was actually a failure — a repo
   // that synced fine yesterday and failed an hour ago should read "failed",
   // not "synced".
-  lastSyncError     String?   @map("last_sync_error")
-  lastSyncFailedAt  DateTime? @map("last_sync_failed_at")
+  lastSyncError    String?   @map("last_sync_error")
+  lastSyncFailedAt DateTime? @map("last_sync_failed_at")
   // Timestamp of the most recent real event (commit/merge/PR-merge) a sync
   // has ever seen — distinct from lastSyncedAt, which advances on every poll
   // regardless of whether anything new was found. Drives the resync
   // scheduler's activity tiering (see lib/resync-schedule.ts): a repo with
   // recent activity gets polled far more often than one that's gone quiet.
-  lastActivityAt    DateTime? @map("last_activity_at")
-  createdAt         DateTime @default(now()) @map("created_at")
+  lastActivityAt   DateTime? @map("last_activity_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
   // Admin-curated only — controls homepage visibility, unrelated to
   // per-user access (RepoAccess). Toggled by hand for now.
-  featured          Boolean  @default(false)
+  featured         Boolean   @default(false)
+  // Set via the Manage Repos page — an archived repo is excluded from the
+  // resync scanner and rejects manual/webhook-triggered sync attempts
+  // (see triggerManualSync), but its already-synced data and RepoAccess
+  // rows are untouched. Distinct from deletion, which removes everything.
+  archivedAt       DateTime? @map("archived_at")
 
-  events            Event[]
-  authors           Author[]
-  aggregates        Aggregate[]
-  branches          Branch[]
-  access            RepoAccess[]
-  pullRequests      PullRequest[]
-  issues            Issue[]
+  events       Event[]
+  authors      Author[]
+  aggregates   Aggregate[]
+  branches     Branch[]
+  access       RepoAccess[]
+  pullRequests PullRequest[]
+  issues       Issue[]
 
   @@unique([owner, name])
   @@map("repos")
@@ -58,12 +63,12 @@ model Repo {
 // For public repos many users can point at the same underlying Repo without
 // re-ingesting it; for private repos this is also the sole visibility gate.
 model RepoAccess {
-  id        String   @id @default(uuid())
-  userId    String   @map("user_id")
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  repoId    String   @map("repo_id")
-  repo      Repo     @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  addedAt   DateTime @default(now()) @map("added_at")
+  id      String   @id @default(uuid())
+  userId  String   @map("user_id")
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repoId  String   @map("repo_id")
+  repo    Repo     @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  addedAt DateTime @default(now()) @map("added_at")
 
   @@unique([userId, repoId])
   @@map("repo_access")
@@ -80,7 +85,7 @@ enum EventType {
 model Event {
   id             String    @id @default(uuid())
   repoId         String    @map("repo_id")
-  repo           Repo      @relation(fields: [repoId], references: [id])
+  repo           Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
   type           EventType
   sha            String?
   parentShas     String[]  @map("parent_shas")
@@ -101,7 +106,7 @@ model Event {
 model Author {
   id     String  @id @default(uuid())
   repoId String  @map("repo_id")
-  repo   Repo    @relation(fields: [repoId], references: [id])
+  repo   Repo    @relation(fields: [repoId], references: [id], onDelete: Cascade)
   login  String?
   email  String?
   name   String?
@@ -118,7 +123,7 @@ enum Granularity {
 
 model Aggregate {
   repoId        String      @map("repo_id")
-  repo          Repo        @relation(fields: [repoId], references: [id])
+  repo          Repo        @relation(fields: [repoId], references: [id], onDelete: Cascade)
   bucketStart   DateTime    @map("bucket_start") @db.Date
   granularity   Granularity
   commitCount   Int         @default(0) @map("commit_count")
@@ -129,13 +134,14 @@ model Aggregate {
   @@map("aggregates")
 }
 
-// Materialized branch spines, one row per merged PR head branch (branches
-// that never got merged can't be drawn as a diverge+rejoin lane, so they're
-// left as raw branch_created events only). Computed/upserted at sync time.
+// Materialized branch spines, one row per open-or-merged PR head branch (a
+// branch with no PR at all has no diverge/rejoin shape to draw, so it stays
+// as a raw branch_created event only). Computed/upserted at sync time —
+// mergedAt is null for a still-open PR (see BranchSpine in github-sync.ts).
 model Branch {
   id                String    @id @default(uuid())
   repoId            String    @map("repo_id")
-  repo              Repo      @relation(fields: [repoId], references: [id])
+  repo              Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
   name              String
   baseSha           String?   @map("base_sha")
   headSha           String?   @map("head_sha")
@@ -250,12 +256,39 @@ model User {
   emailVerified DateTime? @map("email_verified")
   image         String?
 
-  accounts      Account[]
-  sessions      Session[]
-  repoAccess    RepoAccess[]
-  githubAppAuth GithubAppUserAuth?
+  accounts         Account[]
+  sessions         Session[]
+  repoAccess       RepoAccess[]
+  githubAppAuth    GithubAppUserAuth?
+  dashboardWidgets DashboardWidget[]
 
   @@map("users")
+}
+
+// Per-user dashboard customization. Absence of a row for a given (userId,
+// type) means "shown, default config" — every singleton widget type ships
+// enabled by default with zero rows needed, so existing users see today's
+// dashboard unchanged and a row only gets created the first time someone
+// actually toggles something. `pinned_repo` is the one non-singleton type:
+// a user can have several (one per repoId in `config`), and it has no
+// default instance — it only exists once explicitly added.
+model DashboardWidget {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  enabled   Boolean  @default(true)
+  // Ordering among instances of the same type (matters only for
+  // multi-instance types like pinned_repo — singleton types are always
+  // rendered in the fixed catalog order regardless of this).
+  position  Int      @default(0)
+  // Per-instance data a widget type needs beyond enabled/position — e.g.
+  // pinned_repo stores { repoId }. Null for every singleton type today.
+  config    Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, type])
+  @@map("dashboard_widgets")
 }
 
 // --- GitHub App (private repo installs) ---
