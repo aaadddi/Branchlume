@@ -113,7 +113,9 @@ export function CommitsPanel({
   }
 
   return (
-    <section className="rounded-2xl border border-border bg-surface p-5 shadow-card">
+    // No card chrome of its own — this renders merged into TimelineClient's
+    // own bordered card, directly below the chart, not as a separate box.
+    <section className="p-5">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold text-foreground">Commits</h2>
       </div>

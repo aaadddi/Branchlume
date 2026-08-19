@@ -4,7 +4,6 @@ import { triggerManualSync, repoSyncStatus } from "@/lib/repos";
 import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
-import { CommitsPanel } from "@/components/timeline/commits-panel";
 import { ContributorsPanel } from "@/components/timeline/contributors-panel";
 import { IssuesPanel } from "@/components/timeline/issues-panel";
 import { RepoShell } from "@/components/repo-shell";
@@ -198,9 +197,21 @@ export default async function RepoTimeline({
     >
       <TimelineClient
         repoId={id}
+        owner={repo.owner}
+        repoName={repo.name}
         windowStart={firstEvent.timestamp.toISOString()}
         windowEnd={lastEvent.timestamp.toISOString()}
         resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
+        defaultBranchLabel={defaultBranchLabel}
+        mainCommits={recentMainCommits.map((c) => ({
+          sha: c.sha,
+          messageSummary: c.messageSummary,
+          authorLogin: c.authorLogin,
+          authorName: c.authorName,
+          authorAvatarUrl: c.authorAvatarUrl,
+          timestamp: c.timestamp.toISOString(),
+        }))}
+        commitBranchTabs={commitBranchTabs}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),
           commitCount: b.commitCount,
@@ -236,28 +247,9 @@ export default async function RepoTimeline({
       />
 
       <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div className="lg:col-span-2">
-            <CommitsPanel
-              repoId={id}
-              owner={repo.owner}
-              repoName={repo.name}
-              defaultBranchLabel={defaultBranchLabel}
-              mainCommits={recentMainCommits.map((c) => ({
-                sha: c.sha,
-                messageSummary: c.messageSummary,
-                authorLogin: c.authorLogin,
-                authorName: c.authorName,
-                authorAvatarUrl: c.authorAvatarUrl,
-                timestamp: c.timestamp.toISOString(),
-              }))}
-              otherBranches={commitBranchTabs}
-            />
-          </div>
-          <div className="flex flex-col gap-4">
-            <ContributorsPanel repoId={id} contributors={contributors} />
-            <IssuesPanel repoId={id} owner={repo.owner} repoName={repo.name} issues={openIssues} />
-          </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <ContributorsPanel repoId={id} contributors={contributors} />
+          <IssuesPanel repoId={id} owner={repo.owner} repoName={repo.name} issues={openIssues} />
         </div>
       </div>
     </RepoShell>

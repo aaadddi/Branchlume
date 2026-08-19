@@ -5,6 +5,7 @@ import { granularityForRange, type Granularity } from "@/lib/granularity";
 import { useIsDarkMode } from "@/lib/theme";
 import { branchArcPath } from "@/lib/topology";
 import { BranchDetailPanel } from "./branch-detail-panel";
+import { CommitsPanel, type MainCommit } from "./commits-panel";
 
 export type Bucket = {
   bucketStart: string;
@@ -180,14 +181,21 @@ async function fetchTimeline(repoId: string, granularity: Granularity, from: Dat
 
 export function TimelineClient({
   repoId,
+  owner,
+  repoName,
   windowStart,
   windowEnd,
   resyncAction,
   initialBuckets,
   branches,
   releases,
+  defaultBranchLabel,
+  mainCommits,
+  commitBranchTabs,
 }: {
   repoId: string;
+  owner: string;
+  repoName: string;
   windowStart: string;
   windowEnd: string;
   /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
@@ -195,6 +203,10 @@ export function TimelineClient({
   initialBuckets: Bucket[];
   branches: BranchSpineDTO[];
   releases: ReleaseDTO[];
+  /** For CommitsPanel, merged into this component's own card below the chart. */
+  defaultBranchLabel: string;
+  mainCommits: MainCommit[];
+  commitBranchTabs: string[];
 }) {
   const dark = useIsDarkMode();
   const palette = dark ? DARK : LIGHT;
@@ -805,10 +817,10 @@ export function TimelineClient({
         </span>
       </div>
 
-      <div
-        className="overflow-x-auto rounded-b-2xl border border-t-0 border-border shadow-card"
-        style={{ backgroundColor: palette.surface }}
-      >
+      {/* Middle section of the toolbar/chart/commits card — no rounding or
+          shadow of its own since the commits section below is now what
+          closes the card out. */}
+      <div className="overflow-x-auto border border-t-0 border-border" style={{ backgroundColor: palette.surface }}>
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[1000px] w-full select-none">
           {/* drag-to-zoom + scroll-to-zoom hit area — rendered first (i.e.
               underneath) so clicks on branches/commits/releases painted
@@ -976,10 +988,28 @@ export function TimelineClient({
         </svg>
       </div>
 
+      {/* Closing section of the same card — commits merged directly under
+          the chart rather than as a separate box below it. */}
+      <div
+        className="rounded-b-2xl border border-t-0 border-border shadow-card"
+        style={{ backgroundColor: palette.surface }}
+      >
+        <div className="border-t border-border">
+          <CommitsPanel
+            repoId={repoId}
+            owner={owner}
+            repoName={repoName}
+            defaultBranchLabel={defaultBranchLabel}
+            mainCommits={mainCommits}
+            otherBranches={commitBranchTabs}
+          />
+        </div>
+      </div>
+
       {/* No default-state panel here anymore — that was MainBranchPanel,
-          a second "browse main's commits" surface duplicating the new
-          CommitsPanel below (page.tsx), just for the no-selection case.
-          Clicking a specific branch's arc still gets its own deep-dive. */}
+          a second "browse main's commits" surface duplicating the merged
+          CommitsPanel above, just for the no-selection case. Clicking a
+          specific branch's arc still gets its own deep-dive. */}
       {panel.type === "branch" && (
         <BranchDetailPanel
           key={panel.branch.name}
