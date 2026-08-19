@@ -86,19 +86,20 @@ enum EventType {
 }
 
 model Event {
-  id             String    @id @default(uuid())
-  repoId         String    @map("repo_id")
-  repo           Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  type           EventType
-  sha            String?
-  parentShas     String[]  @map("parent_shas")
-  authorLogin    String?   @map("author_login")
-  authorName     String?   @map("author_name")
-  authorEmail    String?   @map("author_email")
-  branch         String?
-  timestamp      DateTime
-  messageSummary String?   @map("message_summary")
-  createdAt      DateTime  @default(now()) @map("created_at")
+  id              String    @id @default(uuid())
+  repoId          String    @map("repo_id")
+  repo            Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  type            EventType
+  sha             String?
+  parentShas      String[]  @map("parent_shas")
+  authorLogin     String?   @map("author_login")
+  authorName      String?   @map("author_name")
+  authorEmail     String?   @map("author_email")
+  authorAvatarUrl String?   @map("author_avatar_url")
+  branch          String?
+  timestamp       DateTime
+  messageSummary  String?   @map("message_summary")
+  createdAt       DateTime  @default(now()) @map("created_at")
 
   @@unique([repoId, sha, type, branch])
   @@index([repoId, timestamp])
@@ -107,12 +108,13 @@ model Event {
 }
 
 model Author {
-  id     String  @id @default(uuid())
-  repoId String  @map("repo_id")
-  repo   Repo    @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  login  String?
-  email  String?
-  name   String?
+  id        String  @id @default(uuid())
+  repoId    String  @map("repo_id")
+  repo      Repo    @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  login     String?
+  email     String?
+  name      String?
+  avatarUrl String? @map("avatar_url")
 
   @@unique([repoId, login])
   @@map("authors")

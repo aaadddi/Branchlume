@@ -12,8 +12,12 @@ import { nextSyncDueAt } from "../lib/resync-schedule.ts";
 
 // How often the scanner ticks. Individual repos are throttled far more
 // coarsely than this by nextSyncDueAt's tiers — this just bounds how late a
-// newly-due repo can be picked up.
-const SCAN_INTERVAL_MS = 15 * 60 * 1000;
+// newly-due repo can be picked up. Matches resync-schedule.ts's tightest
+// tier (10min for repos active in the last hour) — a tick interval looser
+// than that tier's own interval would silently cap how fresh an actively-
+// developed repo can ever actually get, regardless of how tight the tier
+// itself is set.
+const SCAN_INTERVAL_MS = 10 * 60 * 1000;
 
 // Per-tick fan-out cap, most-overdue first — bounds GitHub API usage
 // regardless of how many repos are due at once. Repos left over stay due

@@ -4,11 +4,14 @@ import { triggerManualSync, repoSyncStatus } from "@/lib/repos";
 import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
+import { ContributorsPanel } from "@/components/timeline/contributors-panel";
+import { IssuesPanel } from "@/components/timeline/issues-panel";
 import { RepoShell } from "@/components/repo-shell";
-import { daysAgo } from "@/lib/format";
-import type { DailyPoint } from "@/lib/trend";
 
-const STAT_TREND_DAYS = 14;
+const RECENT_COMMITS_LIMIT = 8;
+const CONTRIBUTORS_LIMIT = 6;
+const OPEN_ISSUES_LIMIT = 6;
+const COMMIT_BRANCH_TABS = 3;
 
 async function resync(repoId: string, syncAsUserId: string) {
   "use server";
@@ -34,10 +37,8 @@ export default async function RepoTimeline({
   const userId = session?.user?.id ?? null;
   if (!(await userCanReadRepo(repo, userId))) notFound();
 
-  const [commitCount, branchCount, contributorCount, firstEvent, lastEvent] = await Promise.all([
+  const [commitCount, firstEvent, lastEvent] = await Promise.all([
     prisma.event.count({ where: { repoId: id, type: { in: ["commit", "merge"] } } }),
-    prisma.branch.count({ where: { repoId: id } }),
-    prisma.author.count({ where: { repoId: id } }),
     prisma.event.findFirst({
       where: { repoId: id, type: { in: ["commit", "merge"] } },
       orderBy: { timestamp: "asc" },
@@ -89,7 +90,8 @@ export default async function RepoTimeline({
     );
   }
 
-  const [branches, releases, initialBuckets, dailyBuckets, pullRequests] = await Promise.all([
+  const [branches, releases, initialBuckets, pullRequests, recentMainCommits, contributorRows, authors, openIssues] =
+    await Promise.all([
     prisma.branch.findMany({
       where: { repoId: id },
       orderBy: { significanceScore: "desc" },
@@ -116,15 +118,6 @@ export default async function RepoTimeline({
       orderBy: { bucketStart: "asc" },
       select: { bucketStart: true, commitCount: true, mergeCount: true, uniqueAuthors: true },
     }),
-    prisma.aggregate.findMany({
-      where: {
-        repoId: id,
-        granularity: "day",
-        bucketStart: { gte: daysAgo(STAT_TREND_DAYS) },
-      },
-      orderBy: { bucketStart: "asc" },
-      select: { bucketStart: true, commitCount: true, uniqueAuthors: true },
-    }),
     // Every known PR for this repo, matched to branches by head ref name below —
     // gives each lane its live CI/review state and real diff stats instead of
     // just merged/unmerged (Branchlume roadmap Phase 2).
@@ -141,6 +134,27 @@ export default async function RepoTimeline({
         changedFiles: true,
       },
     }),
+    // Default-branch commits only — feature-branch commits aren't eagerly
+    // synced (see CommitsPanel), lazy-fetched client-side on demand instead.
+    prisma.event.findMany({
+      where: { repoId: id, type: { in: ["commit", "merge"] } },
+      orderBy: { timestamp: "desc" },
+      take: RECENT_COMMITS_LIMIT,
+      select: { sha: true, messageSummary: true, authorLogin: true, authorName: true, authorAvatarUrl: true, timestamp: true },
+    }),
+    prisma.event.groupBy({
+      by: ["authorLogin"],
+      where: { repoId: id, type: { in: ["commit", "merge"] }, authorLogin: { not: null } },
+      _count: { _all: true },
+      _max: { timestamp: true },
+    }),
+    prisma.author.findMany({ where: { repoId: id }, select: { login: true, name: true, avatarUrl: true } }),
+    prisma.issue.findMany({
+      where: { repoId: id, state: "open" },
+      orderBy: { updatedAt: "desc" },
+      take: OPEN_ISSUES_LIMIT,
+      select: { number: true, title: true, authorLogin: true, labels: true, commentCount: true, updatedAt: true },
+    }),
   ]);
 
   // If a branch name was reused (rare, but possible after delete+recreate),
@@ -151,8 +165,30 @@ export default async function RepoTimeline({
     if (!existing || pr.updatedAt > existing.updatedAt) prByBranch.set(pr.headRefName, pr);
   }
 
-  const commitTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.commitCount }));
-  const contributorTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.uniqueAuthors }));
+  const nameByLogin = new Map(authors.map((a) => [a.login, a.name]));
+  const avatarByLogin = new Map(authors.map((a) => [a.login, a.avatarUrl]));
+  const contributors = contributorRows
+    .map((r) => ({
+      login: r.authorLogin as string,
+      name: nameByLogin.get(r.authorLogin as string) ?? null,
+      avatarUrl: avatarByLogin.get(r.authorLogin as string) ?? null,
+      commitCount: r._count._all,
+      lastContribution: r._max.timestamp as Date,
+    }))
+    .sort((a, b) => b.commitCount - a.commitCount)
+    .slice(0, CONTRIBUTORS_LIMIT);
+
+  // Most-significant open branches other than the default one — that one's
+  // already covered by recentMainCommits (server-rendered, no fetch needed).
+  const commitBranchTabs = branches
+    .filter((b) => !b.mergedAt)
+    .slice(0, COMMIT_BRANCH_TABS)
+    .map((b) => b.name);
+  const defaultBranchLabel = branches[0]?.baseRefName ?? "main";
+  // Every other branch, chips or not — the dropdown next to the chips in
+  // CommitsPanel, for reaching a branch that didn't make the top-3 cut
+  // (e.g. a merged one, or an open one past the significance cutoff).
+  const moreBranches = branches.map((b) => b.name).filter((n) => n !== defaultBranchLabel && !commitBranchTabs.includes(n));
 
   return (
     <RepoShell
@@ -165,14 +201,23 @@ export default async function RepoTimeline({
     >
       <TimelineClient
         repoId={id}
+        owner={repo.owner}
+        repoName={repo.name}
         windowStart={firstEvent.timestamp.toISOString()}
         windowEnd={lastEvent.timestamp.toISOString()}
-        commitCount={commitCount}
-        branchCount={branchCount}
-        contributorCount={contributorCount}
-        commitTrend={commitTrend}
-        contributorTrend={contributorTrend}
+        now={new Date().toISOString()}
         resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
+        defaultBranchLabel={defaultBranchLabel}
+        mainCommits={recentMainCommits.map((c) => ({
+          sha: c.sha,
+          messageSummary: c.messageSummary,
+          authorLogin: c.authorLogin,
+          authorName: c.authorName,
+          authorAvatarUrl: c.authorAvatarUrl,
+          timestamp: c.timestamp.toISOString(),
+        }))}
+        commitBranchTabs={commitBranchTabs}
+        moreBranches={moreBranches}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),
           commitCount: b.commitCount,
@@ -206,6 +251,13 @@ export default async function RepoTimeline({
           timestamp: r.timestamp.toISOString(),
         }))}
       />
+
+      <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <ContributorsPanel repoId={id} contributors={contributors} />
+          <IssuesPanel repoId={id} owner={repo.owner} repoName={repo.name} issues={openIssues} />
+        </div>
+      </div>
     </RepoShell>
   );
 }

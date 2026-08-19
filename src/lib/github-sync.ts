@@ -7,6 +7,7 @@ export type NormalizedEvent = {
   authorLogin: string | null;
   authorName: string | null;
   authorEmail: string | null;
+  authorAvatarUrl: string | null;
   branch: string | null;
   timestamp: Date;
   messageSummary: string | null;
@@ -72,7 +73,7 @@ type CommitHistoryPage = {
             author: {
               name: string | null;
               email: string | null;
-              user: { login: string } | null;
+              user: { login: string; avatarUrl: string } | null;
             } | null;
             parents: { nodes: Array<{ oid: string }> };
           }>;
@@ -126,6 +127,7 @@ export async function fetchCommitHistoryPage(
                       email
                       user {
                         login
+                        avatarUrl
                       }
                     }
                     parents(first: 10) {
@@ -163,6 +165,7 @@ export async function fetchCommitHistoryPage(
         authorLogin: commit.author?.user?.login ?? null,
         authorName: commit.author?.name ?? null,
         authorEmail: commit.author?.email ?? null,
+        authorAvatarUrl: commit.author?.user?.avatarUrl ?? null,
         branch: branchRef.name,
         timestamp: new Date(commit.committedDate),
         messageSummary: commit.messageHeadline ?? null,
@@ -296,6 +299,7 @@ export async function fetchPRBranches(
     authorLogin: pr.author?.login ?? null,
     authorName: null,
     authorEmail: null,
+    authorAvatarUrl: null,
     // The PR's source branch, not the default branch it merged into —
     // this is what makes the branch-lane view meaningful.
     branch: pr.headRefName,
@@ -623,6 +627,7 @@ export async function fetchBranchRefs(
       authorLogin: null,
       authorName: null,
       authorEmail: null,
+      authorAvatarUrl: null,
       branch: ref.name,
       timestamp: new Date(ref.target!.committedDate),
       messageSummary: null,
@@ -700,6 +705,7 @@ export async function fetchTags(
       authorLogin: null,
       authorName: null,
       authorEmail: null,
+      authorAvatarUrl: null,
       branch: null,
       timestamp: new Date(resolved.committedDate),
       messageSummary: ref.name,
