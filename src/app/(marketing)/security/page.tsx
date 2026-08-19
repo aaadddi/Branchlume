@@ -35,7 +35,7 @@ const SECTIONS: Section[] = [
       },
       {
         label: "Your token, briefly",
-        detail: "For a private repo you add, your OAuth token is used to make that request — GitHub itself won't let us read a private repo any other way. Public repos use a shared read-only token by default so this doesn't depend on any one person staying signed in.",
+        detail: "There's no shared token of ours involved anywhere. If the repo was added through our GitHub App, sync uses that app's installation access, scoped to exactly the repos it was granted. Otherwise it uses the OAuth token of whoever added it — or, for the background refresh that keeps already-added repos current, whichever signed-in account with access to that repo has a usable token on file, so syncing doesn't stop just because you're signed out at the moment.",
       },
     ],
   },
