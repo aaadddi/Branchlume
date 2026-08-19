@@ -9,7 +9,10 @@ export default async function SyncPage() {
   if (!session?.user) redirect("/");
 
   const repos = await getSyncedReposForUser(session.user.id);
-  const syncedKeys = repos.map((r) => `${r.owner}/${r.name}`);
+  // Archived repos are deliberately left out — showing them as "Synced"
+  // (a disabled label) would make clicking "Sync" on one to bring it back
+  // (see addRepoForUser's unarchive-on-resync) unreachable from this page.
+  const syncedKeys = repos.filter((r) => !r.archivedAt).map((r) => `${r.owner}/${r.name}`);
 
   return (
     <div className="p-6 sm:p-10">

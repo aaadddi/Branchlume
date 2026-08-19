@@ -190,9 +190,11 @@ export async function addRepoForUser(
   // The cap only gates *new* additions — re-adding a repo this user already
   // has (or the worker resuming an in-progress sync) never counts against
   // it, and an account that was already over the limit before it existed
-  // keeps what it has.
+  // keeps what it has. Archived repos don't count either — archiving is
+  // meant to free up room, not just pause syncing while still occupying a
+  // slot.
   if (!alreadyHasAccess) {
-    const syncedCount = await prisma.repoAccess.count({ where: { userId } });
+    const syncedCount = await prisma.repoAccess.count({ where: { userId, repo: { archivedAt: null } } });
     if (syncedCount >= FREE_TIER_REPO_LIMIT) {
       return { ok: false, error: "limit_reached" };
     }
@@ -210,13 +212,22 @@ export async function addRepoForUser(
     repo = await prisma.repo.update({ where: { id: repo.id }, data: { installationId } });
   }
 
+  // Clicking "Sync" on a repo the user already has but archived reads as
+  // "bring this back," same as the Manage Repos page's Unarchive button —
+  // otherwise it's a silent dead end (alreadyHasAccess skips everything
+  // below, so nothing would actually happen).
+  const wasArchived = repo.archivedAt !== null;
+  if (wasArchived) {
+    repo = await prisma.repo.update({ where: { id: repo.id }, data: { archivedAt: null } });
+  }
+
   await prisma.repoAccess.upsert({
     where: { userId_repoId: { userId, repoId: repo.id } },
     create: { userId, repoId: repo.id },
     update: {},
   });
 
-  if (isNew) {
+  if (isNew || wasArchived) {
     await enqueueRepoSync(repo.id, userId);
   }
 
