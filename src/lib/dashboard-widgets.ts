@@ -10,6 +10,8 @@ import { prisma } from "@/lib/prisma";
  */
 export const SINGLETON_WIDGET_TYPES = [
   "digest",
+  "risk",
+  "attribution",
   "repos",
   "needs_attention",
   "open_prs",
@@ -24,6 +26,8 @@ export type SingletonWidgetType = (typeof SINGLETON_WIDGET_TYPES)[number];
 
 export const WIDGET_CATALOG: Record<SingletonWidgetType, { label: string; description: string }> = {
   digest: { label: "While you were away", description: "Plain-English summary of what changed in the last 24 hours." },
+  risk: { label: "Needs your eyes", description: "Migrations, auth changes, and other risky diffs flagged automatically." },
+  attribution: { label: "Who wrote this", description: "Agent vs. human commit share, and review coverage." },
   repos: { label: "Repositories", description: "Your synced repos, at a glance." },
   needs_attention: { label: "Needs attention", description: "PRs with failing checks, changes requested, or gone stale." },
   open_prs: { label: "Open pull requests", description: "Every open PR across your repos." },

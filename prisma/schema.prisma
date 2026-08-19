@@ -93,23 +93,46 @@ enum EventType {
   release_tag
 }
 
+// How a commit came to exist. Nullable on purpose: null means "not yet
+// classified" (a row synced before attribution existed), which is honestly
+// different from "a human wrote it" and is what the backfill script targets.
+enum AuthorKind {
+  human
+  // An AI coding agent: Claude Code, Copilot, Cursor, Devin, etc.
+  agent
+  // Automation that isn't an AI agent — CI, dependabot, release bots.
+  bot
+}
+
 model Event {
-  id              String    @id @default(uuid())
-  repoId          String    @map("repo_id")
-  repo            Repo      @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  id              String      @id @default(uuid())
+  repoId          String      @map("repo_id")
+  repo            Repo        @relation(fields: [repoId], references: [id], onDelete: Cascade)
   type            EventType
   sha             String?
-  parentShas      String[]  @map("parent_shas")
-  authorLogin     String?   @map("author_login")
-  authorName      String?   @map("author_name")
-  authorEmail     String?   @map("author_email")
-  authorAvatarUrl String?   @map("author_avatar_url")
+  parentShas      String[]    @map("parent_shas")
+  authorLogin     String?     @map("author_login")
+  authorName      String?     @map("author_name")
+  authorEmail     String?     @map("author_email")
+  authorAvatarUrl String?     @map("author_avatar_url")
   branch          String?
   timestamp       DateTime
-  messageSummary  String?   @map("message_summary")
-  createdAt       DateTime  @default(now()) @map("created_at")
+  messageSummary  String?     @map("message_summary")
+  // Full commit message minus the headline. Synced specifically because
+  // agent attribution lives here — `Co-Authored-By: Claude` and friends are
+  // trailers in the body, invisible in the headline alone.
+  messageBody     String?     @map("message_body")
+  // Whoever pushed the commit, which is often not the author: a bot that
+  // commits on a human's behalf shows up here, not in author.
+  committerLogin  String?     @map("committer_login")
+  authorKind      AuthorKind? @map("author_kind")
+  // Which agent, when authorKind is `agent` — "Claude", "Copilot", "Devin".
+  agentName       String?     @map("agent_name")
+  createdAt       DateTime    @default(now()) @map("created_at")
 
   @@unique([repoId, sha, type, branch])
+  // Serves the attribution widget's group-by directly.
+  @@index([repoId, authorKind])
   @@index([repoId, timestamp])
   @@index([repoId, authorLogin])
   @@map("events")
@@ -320,6 +343,12 @@ model Digest {
   // Truncated failure reason for the UI; the stack trace goes to the logs.
   error       String?
   commitCount Int          @default(0) @map("commit_count")
+  // Deterministic risk flags for this window (migrations, auth paths, CI
+  // config, deleted tests, etc.) — computed from the same diff the digest
+  // narrative reads, at zero extra LLM cost. RiskFlag[] shape, see
+  // lib/risk-signals.ts. Null until a digest has actually run for this
+  // window; [] means it ran and found nothing.
+  riskFlags   Json?        @map("risk_flags")
   createdAt   DateTime     @default(now()) @map("created_at")
 
   @@unique([repoId, windowStart, windowEnd])
