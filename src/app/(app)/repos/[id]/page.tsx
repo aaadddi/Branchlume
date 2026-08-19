@@ -5,10 +5,6 @@ import { auth } from "@/auth";
 import { userCanReadRepo } from "@/lib/repo-access";
 import { TimelineClient } from "@/components/timeline/timeline-client";
 import { RepoShell } from "@/components/repo-shell";
-import { daysAgo } from "@/lib/format";
-import type { DailyPoint } from "@/lib/trend";
-
-const STAT_TREND_DAYS = 14;
 
 async function resync(repoId: string, syncAsUserId: string) {
   "use server";
@@ -34,10 +30,8 @@ export default async function RepoTimeline({
   const userId = session?.user?.id ?? null;
   if (!(await userCanReadRepo(repo, userId))) notFound();
 
-  const [commitCount, branchCount, contributorCount, firstEvent, lastEvent] = await Promise.all([
+  const [commitCount, firstEvent, lastEvent] = await Promise.all([
     prisma.event.count({ where: { repoId: id, type: { in: ["commit", "merge"] } } }),
-    prisma.branch.count({ where: { repoId: id } }),
-    prisma.author.count({ where: { repoId: id } }),
     prisma.event.findFirst({
       where: { repoId: id, type: { in: ["commit", "merge"] } },
       orderBy: { timestamp: "asc" },
@@ -89,7 +83,7 @@ export default async function RepoTimeline({
     );
   }
 
-  const [branches, releases, initialBuckets, dailyBuckets, pullRequests] = await Promise.all([
+  const [branches, releases, initialBuckets, pullRequests] = await Promise.all([
     prisma.branch.findMany({
       where: { repoId: id },
       orderBy: { significanceScore: "desc" },
@@ -115,15 +109,6 @@ export default async function RepoTimeline({
       where: { repoId: id, granularity: "month" },
       orderBy: { bucketStart: "asc" },
       select: { bucketStart: true, commitCount: true, mergeCount: true, uniqueAuthors: true },
-    }),
-    prisma.aggregate.findMany({
-      where: {
-        repoId: id,
-        granularity: "day",
-        bucketStart: { gte: daysAgo(STAT_TREND_DAYS) },
-      },
-      orderBy: { bucketStart: "asc" },
-      select: { bucketStart: true, commitCount: true, uniqueAuthors: true },
     }),
     // Every known PR for this repo, matched to branches by head ref name below —
     // gives each lane its live CI/review state and real diff stats instead of
@@ -151,9 +136,6 @@ export default async function RepoTimeline({
     if (!existing || pr.updatedAt > existing.updatedAt) prByBranch.set(pr.headRefName, pr);
   }
 
-  const commitTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.commitCount }));
-  const contributorTrend: DailyPoint[] = dailyBuckets.map((b) => ({ bucketStart: b.bucketStart, value: b.uniqueAuthors }));
-
   return (
     <RepoShell
       repo={repo}
@@ -168,10 +150,6 @@ export default async function RepoTimeline({
         windowStart={firstEvent.timestamp.toISOString()}
         windowEnd={lastEvent.timestamp.toISOString()}
         commitCount={commitCount}
-        branchCount={branchCount}
-        contributorCount={contributorCount}
-        commitTrend={commitTrend}
-        contributorTrend={contributorTrend}
         resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),

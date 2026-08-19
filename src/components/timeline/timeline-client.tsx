@@ -4,8 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { granularityForRange, type Granularity } from "@/lib/granularity";
 import { useIsDarkMode } from "@/lib/theme";
 import { branchArcPath } from "@/lib/topology";
-import { computeTrend, type DailyPoint } from "@/lib/trend";
-import { Sparkline } from "@/components/sparkline";
 import { BranchDetailPanel } from "./branch-detail-panel";
 import { MainBranchPanel } from "./main-branch-panel";
 
@@ -181,30 +179,21 @@ export function TimelineClient({
   windowStart,
   windowEnd,
   commitCount,
-  branchCount,
-  contributorCount,
   resyncAction,
   initialBuckets,
   branches,
   releases,
-  commitTrend,
-  contributorTrend,
 }: {
   repoId: string;
   windowStart: string;
   windowEnd: string;
+  /** Total commit count on the default branch — feeds MainBranchPanel, not a stat card (those moved to RepoShell's RepoSummaryCards). */
   commitCount: number;
-  branchCount: number;
-  contributorCount: number;
   /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
   resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
   branches: BranchSpineDTO[];
   releases: ReleaseDTO[];
-  /** Last ~14 days of daily commit counts, for the Commits stat card sparkline. */
-  commitTrend?: DailyPoint[];
-  /** Last ~14 days of daily active-contributor counts, for the Contributors stat card sparkline. */
-  contributorTrend?: DailyPoint[];
 }) {
   const dark = useIsDarkMode();
   const palette = dark ? DARK : LIGHT;
@@ -597,11 +586,6 @@ export function TimelineClient({
     applyRange([fromDate, toDate]);
   }
 
-  function openBranchSearch() {
-    setMenuOpen(true);
-    requestAnimationFrame(() => searchRef.current?.focus());
-  }
-
   function onPointerDown(e: React.PointerEvent<SVGRectElement>) {
     // Without capture, drifting even slightly outside this rect mid-drag
     // (easy with a real mouse) fires pointerleave and kills the drag before
@@ -701,31 +685,10 @@ export function TimelineClient({
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
-      {/* repo actions: stat cards + one overflow menu */}
-      <div className="mb-4 flex items-start gap-3">
-        <div className="grid flex-1 grid-cols-3 gap-3">
-          <StatCard
-            label="Commits"
-            value={commitCount}
-            trend={commitTrend}
-            onClick={() => zoomPreset(7 * DAY_MS)}
-            title="Jump to the most recent commits"
-          />
-          <StatCard
-            label="Branches"
-            value={branchCount}
-            onClick={openBranchSearch}
-            title="Search branches"
-          />
-          <StatCard
-            label="Contributors"
-            value={contributorCount}
-            trend={contributorTrend}
-            onClick={() => zoomPreset(7 * DAY_MS)}
-            title="See who's committed recently"
-          />
-        </div>
-
+      {/* Overflow menu: resync, branch search, date range. The stat-card row
+          that used to share this space with it moved to RepoShell (see
+          RepoSummaryCards) — page-wide instead of Timeline-only. */}
+      <div className="mb-4 flex items-start justify-end gap-3">
         <div className="relative" ref={menuRef}>
           <button
             onClick={() => setMenuOpen((v) => !v)}
@@ -1036,46 +999,6 @@ export function TimelineClient({
   );
 }
 
-function StatCard({
-  label,
-  value,
-  trend,
-  onClick,
-  title,
-}: {
-  label: string;
-  value: number;
-  /** Last ~14 days, real data — omitted for stats (like Branches) that have no honest daily series. */
-  trend?: DailyPoint[];
-  onClick?: () => void;
-  title?: string;
-}) {
-  const trendInfo = trend && trend.length >= 2 ? computeTrend(trend) : null;
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      className="flex flex-col items-start rounded-2xl border border-border bg-surface px-4 py-3 text-left shadow-card hover:border-accent"
-    >
-      <span className="text-[10px] uppercase tracking-wide text-muted">{label}</span>
-      <span className="mt-1 font-mono text-xl font-semibold tabular-nums">{value.toLocaleString()}</span>
-      {trendInfo && (
-        <span
-          className="mt-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-          style={{
-            backgroundColor: `color-mix(in srgb, ${trendInfo.up ? "var(--success)" : "var(--danger)"} 15%, transparent)`,
-            color: trendInfo.up ? "var(--success)" : "var(--danger)",
-          }}
-        >
-          {trendInfo.label}
-        </span>
-      )}
-      {trend && trend.length >= 2 && (
-        <Sparkline id={`stat-${label}`} points={trend} width={140} height={26} className="mt-2 w-full" />
-      )}
-    </button>
-  );
-}
 
 export function CommitPanel({ detail, onClose }: { detail: CommitDetail | null; onClose: () => void }) {
   return (

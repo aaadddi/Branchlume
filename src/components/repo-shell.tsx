@@ -1,8 +1,10 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { prisma } from "@/lib/prisma";
 import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumbnail";
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
 import { RepoSyncPoller } from "@/components/repo-sync-poller";
+import { RepoSummaryCards } from "@/components/repo-summary-cards";
 import { relativeTime } from "@/lib/format";
 
 const TABS = [
@@ -12,7 +14,14 @@ const TABS = [
   { key: "issues", label: "Issues", href: "/issues" },
 ] as const;
 
-export function RepoShell({
+/**
+ * The four cards below the tab nav are a page-wide summary (one per tab),
+ * not a Timeline-specific feature — so this fetches its own data and lives
+ * here rather than being prop-drilled in by all five callers (page.tsx x4
+ * + the not-yet-synced early-return branch), matching how each caller
+ * already independently fetches its own `topBranches` today.
+ */
+export async function RepoShell({
   repo,
   status,
   lastSyncedAt,
@@ -30,6 +39,31 @@ export function RepoShell({
   activeTab: (typeof TABS)[number]["key"];
   children: ReactNode;
 }) {
+  const [commitCount, lastCommit, openIssueCount, latestRelease, releaseCount, contributorCount, avatarAuthors] =
+    await Promise.all([
+      prisma.event.count({ where: { repoId: repo.id, type: { in: ["commit", "merge"] } } }),
+      prisma.event.findFirst({
+        where: { repoId: repo.id, type: { in: ["commit", "merge"] } },
+        orderBy: { timestamp: "desc" },
+        select: { timestamp: true, messageSummary: true },
+      }),
+      prisma.issue.count({ where: { repoId: repo.id, state: "open" } }),
+      prisma.event.findFirst({
+        where: { repoId: repo.id, type: "release_tag" },
+        orderBy: { timestamp: "desc" },
+        select: { timestamp: true, messageSummary: true },
+      }),
+      prisma.event.count({ where: { repoId: repo.id, type: "release_tag" } }),
+      prisma.author.count({ where: { repoId: repo.id } }),
+      // Avatar stack preview — just the first few with a known avatar, not a
+      // ranked "top contributors" query (that's the Contributors tab's job).
+      prisma.author.findMany({
+        where: { repoId: repo.id, avatarUrl: { not: null }, login: { not: null } },
+        take: 5,
+        select: { login: true, avatarUrl: true },
+      }),
+    ]);
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Archived repos never sync, so polling would just run forever
@@ -79,6 +113,19 @@ export function RepoShell({
             </Link>
           ))}
         </nav>
+
+        <RepoSummaryCards
+          repoId={repo.id}
+          commits={{ count: commitCount, last: lastCommit }}
+          openIssueCount={openIssueCount}
+          changelog={{ latest: latestRelease, releaseCount }}
+          contributors={{
+            count: contributorCount,
+            // The query already filters login/avatarUrl not-null — Prisma's
+            // types just don't narrow on `where`, so re-assert it here.
+            avatars: avatarAuthors.filter((a): a is { login: string; avatarUrl: string } => a.login !== null),
+          }}
+        />
       </div>
       {children}
     </div>
