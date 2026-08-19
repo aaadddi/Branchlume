@@ -20,7 +20,10 @@ COPY package.json package-lock.json ./
 # CLI, which package.json lists as a runtime dependency already, but keeping
 # this an unfiltered `npm ci` avoids the image silently breaking if that
 # ever moves to devDependencies.
-RUN npm ci
+# --ignore-scripts: package.json's `postinstall` runs `prisma generate`, which
+# needs both prisma/schema.prisma (not copied yet) and DATABASE_URL. Generation
+# happens explicitly further down, once both are in place.
+RUN npm ci --ignore-scripts
 
 FROM node:26-alpine AS runner
 WORKDIR /app
@@ -37,6 +40,10 @@ COPY scripts ./scripts
 COPY src/lib ./src/lib
 COPY src/workers ./src/workers
 
+# Placeholder, never used to connect: prisma.config.ts resolves
+# env("DATABASE_URL") when the config module loads, so `prisma generate`
+# fails outright without it. The real value is injected at runtime.
+ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder"
 # Generates src/generated/prisma locally in the image — that directory is
 # gitignored (schema.prisma's generator `output` is machine/version
 # specific), so it can't just be copied in from the build context.
