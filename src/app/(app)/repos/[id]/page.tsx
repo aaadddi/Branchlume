@@ -78,8 +78,11 @@ export default async function RepoTimeline({
             )}
           </div>
         ) : (
-          <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
-            No data yet &mdash; the sync worker may still be processing this repo.
+          <p className="flex items-center gap-2 rounded-2xl border border-dashed border-border bg-surface p-8 text-sm text-muted">
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full" style={{ backgroundColor: "var(--info)" }} />
+            {status === "syncing"
+              ? "Syncing… this page will update on its own once it's done."
+              : "Queued to sync — this page will update on its own once it starts."}
           </p>
         )}
       </RepoShell>

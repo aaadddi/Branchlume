@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumbnail";
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
+import { RepoSyncPoller } from "@/components/repo-sync-poller";
 import { relativeTime } from "@/lib/format";
 
 const TABS = [
@@ -31,6 +32,9 @@ export function RepoShell({
 }) {
   return (
     <div className="min-h-screen bg-background text-foreground">
+      {/* Archived repos never sync, so polling would just run forever
+          against a status that can't change. */}
+      {!archivedAt && <RepoSyncPoller repoId={repo.id} status={status} />}
       <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 md:px-8 2xl:max-w-[1700px]">
         <Link href="/" className="text-sm text-muted hover:text-foreground">
           &larr; back
