@@ -15,6 +15,7 @@ import {
 import { daysAgo, relativeTime } from "@/lib/format";
 import { computeTrend, type DailyPoint } from "@/lib/trend";
 import { DashboardCustomizePanel } from "@/components/dashboard/customize-panel";
+import { DashboardDateFilter, type RangeKey } from "@/components/dashboard/date-range-filter";
 import { ReposWidget, type RepoSummary } from "@/components/dashboard/repos-widget";
 import { NeedsAttentionWidget, type AttentionPR } from "@/components/dashboard/needs-attention-widget";
 import { OpenPRsWidget, type OpenPR } from "@/components/dashboard/open-prs-widget";
@@ -28,6 +29,37 @@ import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/p
 const TREND_DAYS = 14;
 const STALE_PR_DAYS = 14;
 const ACTIVITY_LIMIT = 6;
+// Once a specific range is picked, the range itself is doing the bounding —
+// this just caps query cost, not what's "recent enough" to show.
+const ACTIVITY_LIMIT_RANGED = 50;
+
+const RANGE_KEYS: readonly RangeKey[] = ["day", "week", "month", "year", "custom"];
+
+/**
+ * Resolves the dashboard's date filter into actual bounds. `from: null`
+ * means "all" — the two callers that care (Activity, Overview) each fall
+ * back to their own pre-filter default behavior in that case, not to some
+ * artificially huge date range.
+ */
+function resolveDashboardRange(sp: { range?: string; from?: string; to?: string }): {
+  key: RangeKey;
+  from: Date | null;
+  to: Date;
+  label: string;
+} {
+  const key = (RANGE_KEYS as string[]).includes(sp.range ?? "") ? (sp.range as RangeKey) : "all";
+  const to = new Date();
+  if (key === "day") return { key, from: daysAgo(1), to, label: "today" };
+  if (key === "week") return { key, from: daysAgo(7), to, label: "this week" };
+  if (key === "month") return { key, from: daysAgo(30), to, label: "this month" };
+  if (key === "year") return { key, from: daysAgo(365), to, label: "this year" };
+  if (key === "custom") {
+    const from = sp.from ? new Date(sp.from) : daysAgo(30);
+    const customTo = sp.to ? new Date(`${sp.to}T23:59:59.999`) : to;
+    return { key, from, to: customTo, label: "in range" };
+  }
+  return { key: "all", from: null, to, label: "this week" };
+}
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -62,10 +94,17 @@ async function unpinRepoAction(repoId: string) {
   revalidatePath("/dashboard");
 }
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: PageProps<"/dashboard">) {
   const session = await auth();
   if (!session?.user) redirect("/");
   const userId = session.user.id;
+
+  const sp = await searchParams;
+  const range = resolveDashboardRange({
+    range: typeof sp.range === "string" ? sp.range : undefined,
+    from: typeof sp.from === "string" ? sp.from : undefined,
+    to: typeof sp.to === "string" ? sp.to : undefined,
+  });
 
   // Archived repos live on the Manage Repos page and the sidebar's
   // "Archived" section, not here — excluded before repoIds so every
@@ -123,14 +162,22 @@ export default async function Dashboard() {
       )
     ),
     prisma.aggregate.findMany({
-      where: { repoId: { in: repoIds }, granularity: "day", bucketStart: { gte: daysAgo(TREND_DAYS) } },
+      where: {
+        repoId: { in: repoIds },
+        granularity: "day",
+        bucketStart: range.from ? { gte: range.from, lte: range.to } : { gte: daysAgo(TREND_DAYS) },
+      },
       orderBy: { bucketStart: "asc" },
       select: { bucketStart: true, commitCount: true },
     }),
     prisma.event.findMany({
-      where: { repoId: { in: repoIds }, type: { in: ["commit", "merge", "pr_merged", "release_tag"] } },
+      where: {
+        repoId: { in: repoIds },
+        type: { in: ["commit", "merge", "pr_merged", "release_tag"] },
+        ...(range.from ? { timestamp: { gte: range.from, lte: range.to } } : {}),
+      },
       orderBy: { timestamp: "desc" },
-      take: ACTIVITY_LIMIT,
+      take: range.key === "all" ? ACTIVITY_LIMIT : ACTIVITY_LIMIT_RANGED,
       select: {
         id: true,
         type: true,
@@ -187,9 +234,14 @@ export default async function Dashboard() {
   const trendPoints: DailyPoint[] = [...dailyByDate.entries()]
     .map(([bucketStart, value]) => ({ bucketStart, value }))
     .sort((a, b) => (a.bucketStart < b.bucketStart ? -1 : 1));
-  const commitsThisWeek = trendPoints
-    .filter((p) => new Date(p.bucketStart).getTime() >= daysAgo(7).getTime())
-    .reduce((sum, p) => sum + p.value, 0);
+  // "All" still means "this week within the 14-day trend window" (unchanged
+  // default behavior) — once a specific range is picked, trendPoints is
+  // already scoped to exactly that range, so the whole thing sums instead
+  // of re-filtering to a fixed 7 days.
+  const commitsInRange =
+    range.key === "all"
+      ? trendPoints.filter((p) => new Date(p.bucketStart).getTime() >= daysAgo(7).getTime()).reduce((sum, p) => sum + p.value, 0)
+      : trendPoints.reduce((sum, p) => sum + p.value, 0);
   const trend = computeTrend(trendPoints);
 
   const activityEvents: ActivityEvent[] = recentEvents.map((e) => ({
@@ -245,7 +297,15 @@ export default async function Dashboard() {
   return (
     <div className="p-6 sm:p-10">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <Header firstName={firstName} today={today} />
+        <Header
+          firstName={firstName}
+          today={today}
+          dateFilter={{
+            range: range.key,
+            from: typeof sp.from === "string" ? sp.from : undefined,
+            to: typeof sp.to === "string" ? sp.to : undefined,
+          }}
+        />
         <DashboardCustomizePanel enabled={widgetConfig.enabled} toggleAction={toggleWidgetAction} />
       </div>
 
@@ -274,7 +334,8 @@ export default async function Dashboard() {
               repoCount={repos.length}
               branchCount={totalOpenBranches}
               contributorCount={totalContributors}
-              commitsThisWeek={commitsThisWeek}
+              commitsInRange={commitsInRange}
+              rangeLabel={range.label}
               trend={trend}
               trendPoints={trendPoints}
             />
@@ -315,13 +376,23 @@ function prAttentionReason(pr: AttentionablePR): Badge | null {
   return null;
 }
 
-function Header({ firstName, today }: { firstName: string; today: string }) {
+function Header({
+  firstName,
+  today,
+  dateFilter,
+}: {
+  firstName: string;
+  today: string;
+  /** Omitted on the empty-state (no repos yet) render — nothing to filter. */
+  dateFilter?: { range: RangeKey; from?: string; to?: string };
+}) {
   return (
     <div className="flex flex-wrap items-baseline gap-2">
       <h1 className="text-2xl font-semibold text-foreground">
         {greeting()}, {firstName}
       </h1>
       <span className="rounded-full border border-border bg-surface px-3 py-1 text-xs text-muted-faint">{today}</span>
+      {dateFilter && <DashboardDateFilter range={dateFilter.range} from={dateFilter.from} to={dateFilter.to} />}
     </div>
   );
 }

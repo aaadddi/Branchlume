@@ -4,10 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { granularityForRange, type Granularity } from "@/lib/granularity";
 import { useIsDarkMode } from "@/lib/theme";
 import { branchArcPath } from "@/lib/topology";
-import { computeTrend, type DailyPoint } from "@/lib/trend";
-import { Sparkline } from "@/components/sparkline";
 import { BranchDetailPanel } from "./branch-detail-panel";
-import { MainBranchPanel } from "./main-branch-panel";
+import { CommitsPanel, type MainCommit } from "./commits-panel";
 
 export type Bucket = {
   bucketStart: string;
@@ -64,23 +62,23 @@ type PanelState = { type: "branch"; branch: BranchSpineDTO } | { type: "main" };
 const LIGHT = {
   main: "#dd6b20",
   branch: ["#3d63c9", "#8c5ce0", "#4f9a3f", "#d1436a", "#a6740a", "#1b8fae", "#1f9483"],
-  grid: "#1f233522",
-  axisText: "#8b8fa8",
   dim: "#c7cadf",
   dimText: "#9497b8",
   open: "#a6740a",
-  surface: "#ffffff",
 };
 const DARK = {
   main: "#ff9e64",
   branch: ["#7aa2f7", "#bb9af7", "#9ece6a", "#f7768e", "#e0af68", "#7dcfff", "#73daca"],
-  grid: "#a9b1d626",
-  axisText: "#6b7089",
   dim: "#3b3f5c",
   dimText: "#565f89",
   open: "#e0af68",
-  surface: "#1f2335",
 };
+// The card background — the app's real --surface token, not a hand-picked
+// hex, so it actually matches every other card on the page. Was previously
+// duplicated per theme in LIGHT/DARK above with a value that drifted from
+// the real dark-mode --surface (#191917) toward an unrelated blue-indigo
+// tone (#1f2335) — visibly mismatched against the rest of the UI.
+const SURFACE = "var(--surface)";
 
 const WIDTH = 1400;
 const PAD_X = 60;
@@ -117,11 +115,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // so overlapping branches never share a row and cross each other. Rows are
 // capped at MAX_TIERS per side, however many branches overlap — the rest
 // fold into "+N" badges instead of ever making the chart taller.
-const TOP_MARGIN = 44;
-const BOTTOM_MARGIN = 66;
-const BASE_AMPLITUDE = 80;
-const AMPLITUDE_STEP = 55;
-const LABEL_MARGIN = 32;
+//
+// Scaled down from the original 44/66/80/55/32 (~554px tall), further
+// trimmed on BOTTOM_MARGIN once the axis line/date labels it was reserving
+// room for were removed — the timeline is one panel among several on the
+// repo page now (commits, contributors, issues), not the sole focus, so it
+// gives up height without losing tier capacity (MAX_TIERS unchanged).
+const TOP_MARGIN = 32;
+const BOTTOM_MARGIN = 24;
+const BASE_AMPLITUDE = 56;
+const AMPLITUDE_STEP = 38;
+const LABEL_MARGIN = 26;
 const ROW_GAP_PX = 14;
 const MAX_TIERS = 3;
 const amplitudeForTier = (tier: number) => BASE_AMPLITUDE + tier * AMPLITUDE_STEP;
@@ -132,7 +136,6 @@ const CHART_HALF_SPAN = amplitudeForTier(MAX_TIERS - 1) + LABEL_MARGIN;
 const CHART_HEIGHT = TOP_MARGIN + CHART_HALF_SPAN * 2 + BOTTOM_MARGIN;
 const CHART_MAIN_Y = TOP_MARGIN + CHART_HALF_SPAN;
 
-const fmtShort = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "2-digit" });
 const fmtFull = (d: Date) =>
   d.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" }) +
   " · " +
@@ -178,33 +181,41 @@ async function fetchTimeline(repoId: string, granularity: Granularity, from: Dat
 
 export function TimelineClient({
   repoId,
+  owner,
+  repoName,
   windowStart,
   windowEnd,
-  commitCount,
-  branchCount,
-  contributorCount,
+  now,
   resyncAction,
   initialBuckets,
   branches,
   releases,
-  commitTrend,
-  contributorTrend,
+  defaultBranchLabel,
+  mainCommits,
+  commitBranchTabs,
+  moreBranches,
 }: {
   repoId: string;
+  owner: string;
+  repoName: string;
   windowStart: string;
   windowEnd: string;
-  commitCount: number;
-  branchCount: number;
-  contributorCount: number;
+  /** Rendered server-side (page.tsx), not computed independently on the
+   * client — an open branch's arc extends to "now", and Date.now() called
+   * separately during SSR vs. client hydration lands at two genuinely
+   * different instants, which was shifting arc coordinates by a hair and
+   * tripping a hydration mismatch on every load. */
+  now: string;
   /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
   resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
   branches: BranchSpineDTO[];
   releases: ReleaseDTO[];
-  /** Last ~14 days of daily commit counts, for the Commits stat card sparkline. */
-  commitTrend?: DailyPoint[];
-  /** Last ~14 days of daily active-contributor counts, for the Contributors stat card sparkline. */
-  contributorTrend?: DailyPoint[];
+  /** For CommitsPanel, merged into this component's own card below the chart. */
+  defaultBranchLabel: string;
+  mainCommits: MainCommit[];
+  commitBranchTabs: string[];
+  moreBranches: string[];
 }) {
   const dark = useIsDarkMode();
   const palette = dark ? DARK : LIGHT;
@@ -212,10 +223,12 @@ export function TimelineClient({
   const fullStart = useMemo(() => new Date(windowStart), [windowStart]);
   const fullEnd = useMemo(() => new Date(windowEnd), [windowEnd]);
 
-  // Captured once on mount rather than read live during render — a branch
-  // that's still open only needs an approximate "now" boundary for its
-  // still-in-progress span, not a live-updating clock.
-  const [nowMs] = useState(() => Date.now());
+  // From the server (see the `now` prop doc above) rather than computed
+  // independently on mount — a branch that's still open only needs an
+  // approximate "now" boundary for its still-in-progress span, not a
+  // live-updating clock, but it does need to be the *same* boundary on
+  // both the server render and the client's initial hydration.
+  const nowMs = useMemo(() => new Date(now).getTime(), [now]);
 
   // Default view frames the actual branch/PR activity, not the repo's
   // entire linear history — a repo whose real work comes in short bursts
@@ -275,6 +288,14 @@ export function TimelineClient({
   // there's always something useful showing on first load, not an empty
   // gap under the chart.
   const [panel, setPanel] = useState<PanelState>({ type: "main" });
+
+  // Which branch CommitsPanel's own chip/dropdown has picked, independent
+  // of `panel` — picking one there stays a lightweight "just show its
+  // commits" view (no swap to the bigger BranchDetailPanel, unlike an arc
+  // click), but should still highlight that branch's arc in the chart. See
+  // the `lanes` useMemo below, which folds this into isSelected/dimAll
+  // alongside `panel`.
+  const [commitsPanelBranch, setCommitsPanelBranch] = useState(defaultBranchLabel);
 
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragCurrent, setDragCurrent] = useState<number | null>(null);
@@ -495,11 +516,13 @@ export function TimelineClient({
       const plateauEnd = Math.max(plateauStart, xEnd - rise);
       const peakX = (plateauStart + plateauEnd) / 2;
       const labelY = dir === -1 ? yPlateau - 20 : yPlateau + 14;
-      // Focus-dim only applies when a specific branch is selected — the
-      // "main" panel being open (including the default state) shouldn't
-      // wash out every branch lane on first load.
-      const isSelected = panel.type === "branch" && panel.branch.name === b.name;
-      const dimAll = panel.type === "branch";
+      // Focus-dim applies both for an arc click (panel.type "branch") and
+      // for CommitsPanel's own chip/dropdown selection — the "main" panel
+      // with nothing picked in either place shouldn't wash out every
+      // branch lane on first load.
+      const highlightedName = panel.type === "branch" ? panel.branch.name : commitsPanelBranch;
+      const dimAll = panel.type === "branch" || commitsPanelBranch !== defaultBranchLabel;
+      const isSelected = dimAll && highlightedName === b.name;
       const color = dimAll && !isSelected ? palette.dim : palette.branch[b.colorIndex % palette.branch.length];
       const textColor = dimAll && !isSelected ? palette.dimText : palette.branch[b.colorIndex % palette.branch.length];
       return {
@@ -520,7 +543,7 @@ export function TimelineClient({
         uniqueAuthors: b.uniqueAuthors,
       };
     });
-  }, [laneGeometry, panel, palette]);
+  }, [laneGeometry, panel, palette, commitsPanelBranch, defaultBranchLabel]);
 
   // Cluster overflow/hidden branches into "+N" badges by their on-screen midpoint.
   const hiddenClusters = useMemo(() => {
@@ -548,21 +571,6 @@ export function TimelineClient({
     });
   }, [releases, dt0, dt1]);
 
-  // Hairline vertical gridlines at month or quarter marks, whichever keeps
-  // spacing readable — purely a time reference, not a data axis.
-  const gridlines = useMemo(() => {
-    const spanDays = (dt1 - dt0) / DAY_MS;
-    const stepMonths = spanDays > 730 ? 3 : 1;
-    const lines: number[] = [];
-    const start = new Date(dt0);
-    const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
-    if (cursor.getTime() < dt0) cursor.setMonth(cursor.getMonth() + stepMonths);
-    while (cursor.getTime() <= dt1) {
-      lines.push(cursor.getTime());
-      cursor.setMonth(cursor.getMonth() + stepMonths);
-    }
-    return lines;
-  }, [dt0, dt1]);
 
   function applyRange(next: [Date, Date]) {
     setHistory((h) => [...h, range]);
@@ -595,11 +603,6 @@ export function TimelineClient({
     const toDate = new Date(to);
     if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime()) || fromDate >= toDate) return;
     applyRange([fromDate, toDate]);
-  }
-
-  function openBranchSearch() {
-    setMenuOpen(true);
-    requestAnimationFrame(() => searchRef.current?.focus());
   }
 
   function onPointerDown(e: React.PointerEvent<SVGRectElement>) {
@@ -641,9 +644,18 @@ export function TimelineClient({
   // for discrete jumps (presets, drag-select). Range-driven data refetching
   // is already debounced (see the effect below), so this is cheap even at
   // native wheel-event rates.
+  //
+  // Requires Ctrl/Cmd — a plain scroll over the chart no longer hijacks the
+  // page's own scroll. Previously it did (preventDefault on every wheel
+  // event here, zoom-only, no way to just scroll past the chart), which is
+  // exactly what made the timeline feel "janky" and branches vanish: anyone
+  // scrolling the page with the cursor over the chart got an unexpected,
+  // uncontrolled zoom instead. Same modifier convention as Figma/Google
+  // Maps — plain scroll pans the page, Ctrl/Cmd+scroll zooms the chart.
   const WHEEL_ZOOM_STEP = 0.15;
   const MIN_RANGE_MS = DAY_MS;
   function onWheelZoom(e: React.WheelEvent<SVGRectElement>) {
+    if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * WIDTH;
@@ -694,38 +706,15 @@ export function TimelineClient({
     setPanel({ type: "main" });
   }
 
-  const ticks = useMemo(() => Array.from({ length: 7 }, (_, i) => new Date(dt0 + ((dt1 - dt0) * i) / 6)), [dt0, dt1]);
-
   const HEIGHT = CHART_HEIGHT;
   const MAIN_Y = CHART_MAIN_Y;
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 pb-10 sm:px-6 md:px-8 2xl:max-w-[1700px]">
-      {/* repo actions: stat cards + one overflow menu */}
-      <div className="mb-4 flex items-start gap-3">
-        <div className="grid flex-1 grid-cols-3 gap-3">
-          <StatCard
-            label="Commits"
-            value={commitCount}
-            trend={commitTrend}
-            onClick={() => zoomPreset(7 * DAY_MS)}
-            title="Jump to the most recent commits"
-          />
-          <StatCard
-            label="Branches"
-            value={branchCount}
-            onClick={openBranchSearch}
-            title="Search branches"
-          />
-          <StatCard
-            label="Contributors"
-            value={contributorCount}
-            trend={contributorTrend}
-            onClick={() => zoomPreset(7 * DAY_MS)}
-            title="See who's committed recently"
-          />
-        </div>
-
+      {/* Overflow menu: resync, branch search, date range. The stat-card row
+          that used to share this space with it moved to RepoShell's tab
+          nav (per-tab counts) — page-wide instead of Timeline-only. */}
+      <div className="mb-4 flex items-start justify-end gap-3">
         <div className="relative" ref={menuRef}>
           <button
             onClick={() => setMenuOpen((v) => !v)}
@@ -798,7 +787,7 @@ export function TimelineClient({
 
       <div
         className="flex flex-wrap items-center gap-2 rounded-t-2xl border border-border px-4 py-3 text-xs"
-        style={{ backgroundColor: palette.surface }}
+        style={{ backgroundColor: SURFACE }}
       >
         <span className="text-muted">Zoom:</span>
         {PRESETS.map((p) => {
@@ -828,10 +817,9 @@ export function TimelineClient({
           &larr; back
         </button>
         <span className="ml-auto font-mono text-[11px] text-muted-faint">
-          {fmtShort(range[0])} &ndash; {fmtShort(range[1])} &middot; {served} view
-          {loading && <span className="ml-2 animate-pulse text-accent-ink dark:text-accent">loading&hellip;</span>}
+          {loading && <span className="animate-pulse text-accent-ink dark:text-accent">loading&hellip;</span>}
           {error && (
-            <span className="ml-2" style={{ color: "var(--danger)" }}>
+            <span style={{ color: "var(--danger)" }}>
               {error}{" "}
               <button className="underline" onClick={() => setRange((r) => [...r])}>
                 retry
@@ -841,11 +829,12 @@ export function TimelineClient({
         </span>
       </div>
 
-      <div
-        className="overflow-x-auto rounded-b-2xl border border-t-0 border-border shadow-card"
-        style={{ backgroundColor: palette.surface }}
-      >
-        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[1000px] w-full select-none">
+      {/* Middle section of the toolbar/chart/commits card — no rounding or
+          shadow of its own since the commits section below is now what
+          closes the card out. Side-by-side (chart | commits) was tried and
+          looked cluttered live — back to stacked. */}
+      <div className="overflow-x-auto border border-t-0 border-border" style={{ backgroundColor: SURFACE }}>
+        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[720px] w-full select-none">
           {/* drag-to-zoom + scroll-to-zoom hit area — rendered first (i.e.
               underneath) so clicks on branches/commits/releases painted
               after it take priority; only genuinely empty space falls
@@ -862,12 +851,9 @@ export function TimelineClient({
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onWheel={onWheelZoom}
-          />
-
-          {/* hairline month/quarter gridlines — time reference only */}
-          {gridlines.map((ms, i) => (
-            <line key={i} x1={xScale(ms)} y1={16} x2={xScale(ms)} y2={HEIGHT - 24} stroke={palette.grid} />
-          ))}
+          >
+            <title>Drag to select a range · Ctrl/Cmd + scroll to zoom</title>
+          </rect>
 
           {/* main line: single continuous thin line, clickable to open its own panel */}
           <g className="cursor-pointer" onClick={onMainClick}>
@@ -879,9 +865,16 @@ export function TimelineClient({
               x2={WIDTH - PAD_X}
               y2={MAIN_Y}
               stroke={palette.main}
-              strokeWidth={panel.type === "main" ? 2.5 : 1.75}
+              strokeWidth={panel.type === "main" && commitsPanelBranch === defaultBranchLabel ? 2.5 : 1.75}
             />
-            <text x={WIDTH - PAD_X + 8} y={MAIN_Y + 4} fontSize={12} fill={palette.main} fontFamily="ui-monospace, monospace" fontWeight={panel.type === "main" ? 700 : 400}>
+            <text
+              x={WIDTH - PAD_X + 8}
+              y={MAIN_Y + 4}
+              fontSize={12}
+              fill={palette.main}
+              fontFamily="ui-monospace, monospace"
+              fontWeight={panel.type === "main" && commitsPanelBranch === defaultBranchLabel ? 700 : 400}
+            >
               main
             </text>
           </g>
@@ -916,7 +909,7 @@ export function TimelineClient({
                 width={pillWidth}
                 height={19}
                 rx={9}
-                fill={palette.surface}
+                fill={SURFACE}
                 stroke={l.color}
                 strokeWidth={1}
               />
@@ -933,7 +926,7 @@ export function TimelineClient({
                 <title>{`${l.name} · ${l.commitCount} commits · ${l.uniqueAuthors} authors`}</title>
               </text>
               {checkColor && (
-                <circle cx={pillLeft + pillWidth} cy={pillTop} r={3.5} fill={checkColor} stroke={palette.surface} strokeWidth={1.5}>
+                <circle cx={pillLeft + pillWidth} cy={pillTop} r={3.5} fill={checkColor} stroke={SURFACE} strokeWidth={1.5}>
                   <title>{`CI: ${l.raw.checkStatus}`}</title>
                 </circle>
               )}
@@ -956,7 +949,7 @@ export function TimelineClient({
           {visibleReleases.map((r, i) => {
             const x = xScale(new Date(r.timestamp).getTime());
             return (
-              <circle key={i} cx={x} cy={MAIN_Y} r={5} fill={palette.open} stroke={palette.surface} strokeWidth={2}>
+              <circle key={i} cx={x} cy={MAIN_Y} r={5} fill={palette.open} stroke={SURFACE} strokeWidth={2}>
                 <title>{`${r.name} · ${fmtFull(new Date(r.timestamp))}`}</title>
               </circle>
             );
@@ -982,21 +975,6 @@ export function TimelineClient({
               );
             })}
 
-          {/* axis */}
-          <line x1={PAD_X} y1={HEIGHT - 24} x2={WIDTH - PAD_X} y2={HEIGHT - 24} stroke={palette.axisText} strokeOpacity={0.4} />
-          {ticks.map((t, i) => (
-            <text
-              key={i}
-              x={xScale(t.getTime())}
-              y={HEIGHT - 8}
-              fontSize={11}
-              fill={palette.axisText}
-              textAnchor="middle"
-              fontFamily="ui-monospace, monospace"
-            >
-              {fmtShort(t)}
-            </text>
-          ))}
 
           {/* drag-preview highlight, on top so it's visible over the curves */}
           {dragStart !== null && dragCurrent !== null && (
@@ -1012,22 +990,39 @@ export function TimelineClient({
         </svg>
       </div>
 
-      {panel.type === "branch" ? (
-        <BranchDetailPanel
-          key={panel.branch.name}
-          repoId={repoId}
-          branch={panel.branch}
-          onClose={() => setPanel({ type: "main" })}
-          onOpenCommit={onCommitClick}
-        />
-      ) : (
-        <MainBranchPanel
-          repoId={repoId}
-          commitCount={commitCount}
-          onClose={() => setPanel({ type: "main" })}
-          onOpenCommit={onCommitClick}
-        />
-      )}
+      {/* Closing section of the same card — the commits view swaps in place
+          based on what's selected in the chart above, rather than being a
+          second, separately-boxed panel that appears below it. Nothing
+          selected: CommitsPanel (default branch + branch chips). A branch
+          arc clicked: BranchDetailPanel, in the same slot. */}
+      <div
+        className="rounded-b-2xl border border-t-0 border-border shadow-card"
+        style={{ backgroundColor: SURFACE }}
+      >
+        <div className="border-t border-border">
+          {panel.type === "branch" ? (
+            <BranchDetailPanel
+              key={panel.branch.name}
+              repoId={repoId}
+              branch={panel.branch}
+              onClose={() => setPanel({ type: "main" })}
+              onOpenCommit={onCommitClick}
+            />
+          ) : (
+            <CommitsPanel
+              repoId={repoId}
+              owner={owner}
+              repoName={repoName}
+              defaultBranchLabel={defaultBranchLabel}
+              mainCommits={mainCommits}
+              otherBranches={commitBranchTabs}
+              moreBranches={moreBranches}
+              selected={commitsPanelBranch}
+              onSelect={setCommitsPanelBranch}
+            />
+          )}
+        </div>
+      </div>
 
       {selected && (
         <CommitPanel detail={selected === "loading" ? null : selected} onClose={() => setSelected(null)} />
@@ -1036,46 +1031,6 @@ export function TimelineClient({
   );
 }
 
-function StatCard({
-  label,
-  value,
-  trend,
-  onClick,
-  title,
-}: {
-  label: string;
-  value: number;
-  /** Last ~14 days, real data — omitted for stats (like Branches) that have no honest daily series. */
-  trend?: DailyPoint[];
-  onClick?: () => void;
-  title?: string;
-}) {
-  const trendInfo = trend && trend.length >= 2 ? computeTrend(trend) : null;
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      className="flex flex-col items-start rounded-2xl border border-border bg-surface px-4 py-3 text-left shadow-card hover:border-accent"
-    >
-      <span className="text-[10px] uppercase tracking-wide text-muted">{label}</span>
-      <span className="mt-1 font-mono text-xl font-semibold tabular-nums">{value.toLocaleString()}</span>
-      {trendInfo && (
-        <span
-          className="mt-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-          style={{
-            backgroundColor: `color-mix(in srgb, ${trendInfo.up ? "var(--success)" : "var(--danger)"} 15%, transparent)`,
-            color: trendInfo.up ? "var(--success)" : "var(--danger)",
-          }}
-        >
-          {trendInfo.label}
-        </span>
-      )}
-      {trend && trend.length >= 2 && (
-        <Sparkline id={`stat-${label}`} points={trend} width={140} height={26} className="mt-2 w-full" />
-      )}
-    </button>
-  );
-}
 
 export function CommitPanel({ detail, onClose }: { detail: CommitDetail | null; onClose: () => void }) {
   return (

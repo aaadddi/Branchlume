@@ -7,12 +7,36 @@ export type NormalizedEvent = {
   authorLogin: string | null;
   authorName: string | null;
   authorEmail: string | null;
+  authorAvatarUrl: string | null;
   branch: string | null;
   timestamp: Date;
   messageSummary: string | null;
 };
 
 const HISTORY_PAGE_SIZE = 100;
+
+/**
+ * The `octokit` package bundles @octokit/plugin-throttling with its own
+ * default onRateLimit/onSecondaryRateLimit handlers that retry once,
+ * in-process, after waiting the full `retryAfter` GitHub reports — for a
+ * primary rate limit that can be up to ~1 hour. Nobody chose that; it's
+ * just what you get by not passing `throttle` at all. Left alone, a
+ * rate-limited request would silently block a sync job for longer than
+ * SYNC_LOCK_TTL_SEC (30min, queue.ts), which lets the lock expire mid-sync
+ * and a second sync start concurrently — the exact race the lock exists to
+ * prevent. Always declining the retry here means the request fails
+ * immediately instead, and BullMQ's own (already-understood, already-
+ * audited) 5-attempt exponential backoff handles it — one retry layer,
+ * not two stacked ones.
+ */
+function onRateLimited(kind: "primary" | "secondary") {
+  return (retryAfter: number, options: { method: string; url: string }, octokit: { log: { warn: (msg: string) => void } }) => {
+    octokit.log.warn(
+      `[${kind} rate limit] ${options.method} ${options.url} — not auto-retrying (GitHub asked for a ${retryAfter}s wait); failing now so BullMQ's own retry/backoff takes over instead of blocking this job in-process.`
+    );
+    return false;
+  };
+}
 
 /**
  * `token` is whatever resolveSyncToken (user-github.ts) decided to use —
@@ -26,7 +50,13 @@ const HISTORY_PAGE_SIZE = 100;
  * before calling (see sync-worker.ts's UnrecoverableError check).
  */
 export function getOctokit(token?: string): Octokit {
-  return new Octokit(token ? { auth: token } : {});
+  return new Octokit({
+    ...(token ? { auth: token } : {}),
+    throttle: {
+      onRateLimit: onRateLimited("primary"),
+      onSecondaryRateLimit: onRateLimited("secondary"),
+    },
+  });
 }
 
 type CommitHistoryPage = {
@@ -43,7 +73,7 @@ type CommitHistoryPage = {
             author: {
               name: string | null;
               email: string | null;
-              user: { login: string } | null;
+              user: { login: string; avatarUrl: string } | null;
             } | null;
             parents: { nodes: Array<{ oid: string }> };
           }>;
@@ -97,6 +127,7 @@ export async function fetchCommitHistoryPage(
                       email
                       user {
                         login
+                        avatarUrl
                       }
                     }
                     parents(first: 10) {
@@ -134,6 +165,7 @@ export async function fetchCommitHistoryPage(
         authorLogin: commit.author?.user?.login ?? null,
         authorName: commit.author?.name ?? null,
         authorEmail: commit.author?.email ?? null,
+        authorAvatarUrl: commit.author?.user?.avatarUrl ?? null,
         branch: branchRef.name,
         timestamp: new Date(commit.committedDate),
         messageSummary: commit.messageHeadline ?? null,
@@ -267,6 +299,7 @@ export async function fetchPRBranches(
     authorLogin: pr.author?.login ?? null,
     authorName: null,
     authorEmail: null,
+    authorAvatarUrl: null,
     // The PR's source branch, not the default branch it merged into —
     // this is what makes the branch-lane view meaningful.
     branch: pr.headRefName,
@@ -594,6 +627,7 @@ export async function fetchBranchRefs(
       authorLogin: null,
       authorName: null,
       authorEmail: null,
+      authorAvatarUrl: null,
       branch: ref.name,
       timestamp: new Date(ref.target!.committedDate),
       messageSummary: null,
@@ -671,6 +705,7 @@ export async function fetchTags(
       authorLogin: null,
       authorName: null,
       authorEmail: null,
+      authorAvatarUrl: null,
       branch: null,
       timestamp: new Date(resolved.committedDate),
       messageSummary: ref.name,

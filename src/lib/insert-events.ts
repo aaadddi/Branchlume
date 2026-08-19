@@ -15,6 +15,7 @@ export async function insertEvents(repoId: string, events: NormalizedEvent[]) {
       authorLogin: e.authorLogin,
       authorName: e.authorName,
       authorEmail: e.authorEmail,
+      authorAvatarUrl: e.authorAvatarUrl,
       branch: e.branch,
       timestamp: e.timestamp,
       messageSummary: e.messageSummary,
@@ -22,17 +23,35 @@ export async function insertEvents(repoId: string, events: NormalizedEvent[]) {
     skipDuplicates: true,
   });
 
+  // Prefers an event that actually carries name/email/avatar (real "commit"
+  // events do; PR-merge/branch-created/release-tag events don't, they only
+  // ever have authorLogin) over whichever one happens to be last in the
+  // array for a given login — a same-call PR-merge event for a login that
+  // also committed shouldn't blank out the richer identity just because it
+  // was processed second.
   const authorsByLogin = new Map<string, NormalizedEvent>();
   for (const e of events) {
-    if (e.authorLogin) authorsByLogin.set(e.authorLogin, e);
+    if (!e.authorLogin) continue;
+    const existing = authorsByLogin.get(e.authorLogin);
+    if (!existing || (!existing.authorName && !existing.authorEmail && !existing.authorAvatarUrl)) {
+      authorsByLogin.set(e.authorLogin, e);
+    }
   }
 
   await Promise.all(
     [...authorsByLogin.entries()].map(([login, e]) =>
       prisma.author.upsert({
         where: { repoId_login: { repoId, login } },
-        create: { repoId, login, name: e.authorName, email: e.authorEmail },
-        update: { name: e.authorName, email: e.authorEmail },
+        create: { repoId, login, name: e.authorName, email: e.authorEmail, avatarUrl: e.authorAvatarUrl },
+        // undefined (not null) for a field this particular event didn't carry
+        // — Prisma treats undefined as "leave it alone," so a previously
+        // synced real name/email/avatar for this login survives a later
+        // event (e.g. a PR-merge) that only ever has authorLogin.
+        update: {
+          name: e.authorName ?? undefined,
+          email: e.authorEmail ?? undefined,
+          avatarUrl: e.authorAvatarUrl ?? undefined,
+        },
       })
     )
   );
