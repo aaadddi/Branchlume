@@ -185,6 +185,10 @@ export default async function RepoTimeline({
     .slice(0, COMMIT_BRANCH_TABS)
     .map((b) => b.name);
   const defaultBranchLabel = branches[0]?.baseRefName ?? "main";
+  // Every other branch, chips or not — the dropdown next to the chips in
+  // CommitsPanel, for reaching a branch that didn't make the top-3 cut
+  // (e.g. a merged one, or an open one past the significance cutoff).
+  const moreBranches = branches.map((b) => b.name).filter((n) => n !== defaultBranchLabel && !commitBranchTabs.includes(n));
 
   return (
     <RepoShell
@@ -212,6 +216,7 @@ export default async function RepoTimeline({
           timestamp: c.timestamp.toISOString(),
         }))}
         commitBranchTabs={commitBranchTabs}
+        moreBranches={moreBranches}
         initialBuckets={initialBuckets.map((b) => ({
           bucketStart: b.bucketStart.toISOString(),
           commitCount: b.commitCount,

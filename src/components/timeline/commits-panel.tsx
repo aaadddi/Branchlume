@@ -52,6 +52,7 @@ export function CommitsPanel({
   defaultBranchLabel,
   mainCommits,
   otherBranches,
+  moreBranches,
 }: {
   repoId: string;
   owner: string;
@@ -59,6 +60,8 @@ export function CommitsPanel({
   defaultBranchLabel: string;
   mainCommits: MainCommit[];
   otherBranches: string[];
+  /** Every branch not already shown as a chip — the dropdown next to them. */
+  moreBranches: string[];
 }) {
   const [selected, setSelected] = useState<string>(defaultBranchLabel);
   // Absence of a key means "not fetched yet" — rendered as loading below.
@@ -120,8 +123,8 @@ export function CommitsPanel({
         <h2 className="text-sm font-semibold text-foreground">Commits</h2>
       </div>
 
-      {otherBranches.length > 0 && (
-        <div className="mb-3 flex flex-wrap gap-1.5">
+      {(otherBranches.length > 0 || moreBranches.length > 0) && (
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setSelected(defaultBranchLabel)}
             className={`rounded-full border px-2.5 py-1 font-mono text-[11px] ${
@@ -145,6 +148,26 @@ export function CommitsPanel({
               {name}
             </button>
           ))}
+          {moreBranches.length > 0 && (
+            <select
+              // Reflects the current selection when it came from this
+              // dropdown rather than a chip, so picking a branch here
+              // doesn't silently revert to showing "More branches…" once
+              // its commits load.
+              value={moreBranches.includes(selected) ? selected : ""}
+              onChange={(e) => {
+                if (e.target.value) setSelected(e.target.value);
+              }}
+              className="rounded-full border border-border bg-transparent px-2.5 py-1 font-mono text-[11px] text-muted outline-none hover:border-accent focus:border-accent"
+            >
+              <option value="">More branches&hellip;</option>
+              {moreBranches.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
 

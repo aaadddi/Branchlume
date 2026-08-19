@@ -192,6 +192,7 @@ export function TimelineClient({
   defaultBranchLabel,
   mainCommits,
   commitBranchTabs,
+  moreBranches,
 }: {
   repoId: string;
   owner: string;
@@ -207,6 +208,7 @@ export function TimelineClient({
   defaultBranchLabel: string;
   mainCommits: MainCommit[];
   commitBranchTabs: string[];
+  moreBranches: string[];
 }) {
   const dark = useIsDarkMode();
   const palette = dark ? DARK : LIGHT;
@@ -988,6 +990,7 @@ export function TimelineClient({
               defaultBranchLabel={defaultBranchLabel}
               mainCommits={mainCommits}
               otherBranches={commitBranchTabs}
+              moreBranches={moreBranches}
             />
           )}
         </div>
