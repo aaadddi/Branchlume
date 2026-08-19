@@ -185,6 +185,7 @@ export function TimelineClient({
   repoName,
   windowStart,
   windowEnd,
+  now,
   resyncAction,
   initialBuckets,
   branches,
@@ -199,6 +200,12 @@ export function TimelineClient({
   repoName: string;
   windowStart: string;
   windowEnd: string;
+  /** Rendered server-side (page.tsx), not computed independently on the
+   * client — an open branch's arc extends to "now", and Date.now() called
+   * separately during SSR vs. client hydration lands at two genuinely
+   * different instants, which was shifting arc coordinates by a hair and
+   * tripping a hydration mismatch on every load. */
+  now: string;
   /** Omitted entirely for signed-out visitors — re-sync isn't offered to them (see resync() in repos/[id]/page.tsx). */
   resyncAction?: () => Promise<void>;
   initialBuckets: Bucket[];
@@ -216,10 +223,12 @@ export function TimelineClient({
   const fullStart = useMemo(() => new Date(windowStart), [windowStart]);
   const fullEnd = useMemo(() => new Date(windowEnd), [windowEnd]);
 
-  // Captured once on mount rather than read live during render — a branch
-  // that's still open only needs an approximate "now" boundary for its
-  // still-in-progress span, not a live-updating clock.
-  const [nowMs] = useState(() => Date.now());
+  // From the server (see the `now` prop doc above) rather than computed
+  // independently on mount — a branch that's still open only needs an
+  // approximate "now" boundary for its still-in-progress span, not a
+  // live-updating clock, but it does need to be the *same* boundary on
+  // both the server render and the client's initial hydration.
+  const nowMs = useMemo(() => new Date(now).getTime(), [now]);
 
   // Default view frames the actual branch/PR activity, not the repo's
   // entire linear history — a repo whose real work comes in short bursts

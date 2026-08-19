@@ -205,6 +205,7 @@ export default async function RepoTimeline({
         repoName={repo.name}
         windowStart={firstEvent.timestamp.toISOString()}
         windowEnd={lastEvent.timestamp.toISOString()}
+        now={new Date().toISOString()}
         resyncAction={userId && !repo.archivedAt ? resync.bind(null, repo.id, userId) : undefined}
         defaultBranchLabel={defaultBranchLabel}
         mainCommits={recentMainCommits.map((c) => ({
