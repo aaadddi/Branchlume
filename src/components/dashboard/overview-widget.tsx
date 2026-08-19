@@ -7,14 +7,17 @@ export function OverviewWidget({
   repoCount,
   branchCount,
   contributorCount,
-  commitsThisWeek,
+  commitsInRange,
+  rangeLabel,
   trend,
   trendPoints,
 }: {
   repoCount: number;
   branchCount: number;
   contributorCount: number;
-  commitsThisWeek: number;
+  commitsInRange: number;
+  /** "this week" (default/"all"), or "today"/"this month"/"this year"/"in range" once the dashboard's date filter picks something specific. */
+  rangeLabel: string;
   trend: { label: string; up: boolean };
   trendPoints: DailyPoint[];
 }) {
@@ -70,8 +73,8 @@ export function OverviewWidget({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-semibold text-foreground">{commitsThisWeek}</span>
-            <span className="text-xs text-muted-faint">commits this week</span>
+            <span className="text-2xl font-semibold text-foreground">{commitsInRange}</span>
+            <span className="text-xs text-muted-faint">commits {rangeLabel}</span>
             {trend.label !== "—" && (
               <span className="text-xs" style={{ color: trend.up ? "var(--success)" : "var(--danger)" }}>
                 {trend.label}
