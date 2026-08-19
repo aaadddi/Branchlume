@@ -16,6 +16,7 @@ export const SINGLETON_WIDGET_TYPES = [
   "overview",
   "sync_health",
   "stale_branches",
+  "stale_issues",
 ] as const;
 
 export type SingletonWidgetType = (typeof SINGLETON_WIDGET_TYPES)[number];
@@ -28,6 +29,7 @@ export const WIDGET_CATALOG: Record<SingletonWidgetType, { label: string; descri
   overview: { label: "Repository overview", description: "Totals and this week's commit trend." },
   sync_health: { label: "Sync health", description: "Any repo that's failed to sync, or is syncing right now." },
   stale_branches: { label: "Stale branches", description: "Open branches with no activity in a while." },
+  stale_issues: { label: "Stale issues", description: "Open issues with no activity in a while." },
 };
 
 function isSingletonType(type: string): type is SingletonWidgetType {

@@ -54,6 +54,9 @@ model Repo {
   issues       Issue[]
 
   @@unique([owner, name])
+  // Serves resync-scan-worker.ts's scanForDueRepos() query directly — it
+  // filters lastSyncedAt not-null and sorts by it, every 15-minute tick.
+  @@index([lastSyncedAt])
   @@map("repos")
 }
 

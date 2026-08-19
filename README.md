@@ -69,12 +69,16 @@ GitHub  --(GraphQL/REST)-->  sync worker (BullMQ)  -->  Postgres
    - `AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` — from a GitHub OAuth App
      (github.com → Settings → Developer settings → OAuth Apps). Callback URL:
      `http://localhost:3000/api/auth/callback/github`
-   - `GITHUB_SYNC_TOKEN` — a token used for public-repo sync (stands in for the
-     GitHub App's app-level token, which isn't wired up yet). A personal access
-     token with no scopes works fine for public repos.
    - `GITHUB_APP_*` — powers the private-repo/org installation flow (Settings → "Connect
      private repos"). See `.env.sample` for the exact GitHub App settings to use when
      creating it. Optional for local dev if you only care about public repos.
+
+   No shared/app-level sync token exists — every sync (public or private repo) goes
+   through a real account's own GitHub access: an installation token if the repo was
+   added via the GitHub App, otherwise the signed-in user's own OAuth token (or, for
+   the automatic resync scanner, borrowed from any other account that has access to
+   the same repo and a token on file). A repo with nobody's usable token fails fast
+   instead of guessing with a credential that isn't actually anyone's.
 
 4. **Run migrations**: `npx prisma migrate deploy`
 
@@ -105,7 +109,7 @@ GET    /api/repos/:id/status            sync status, polled by the dashboard whi
 GET    /api/me/repos                    the signed-in user's GitHub repos (public + any installed private/org repos), fetched on demand when the dashboard's sync picker opens
 GET    /api/auth/*                      NextAuth routes
 GET    /api/github/installations/callback   GitHub App install/OAuth redirect target — see Settings → "Connect private repos"
-POST   /api/github/webhooks             GitHub App webhook receiver (push, installation, installation_repositories)
+POST   /api/github/webhooks             GitHub App webhook receiver (push, pull_request, pull_request_review, check_suite, installation, installation_repositories)
 ```
 
 `/timeline` takes `granularity` (`month|week|day|commit`) and optional `from`/`to`
@@ -148,13 +152,14 @@ use exact timestamps.
 
 Also done: the GitHub App integration — installation flow (personal + org accounts),
 private-repo sync via installation tokens, and a webhook receiver that auto-triggers
-sync on push and keeps installation state in sync on install/uninstall/suspend/repo
-removal.
+a debounced resync on push, PR open/update, PR review, and CI (`check_suite`)
+completion, and keeps installation state in sync on install/uninstall/suspend/repo
+removal. The periodic resync-scan worker is the polling safety net for any webhook
+delivery this misses, or for repos with no GitHub App installation at all.
 
 Pending: Redis caching for `/timeline` itself (commit detail is already cached), CDN
-edge caching for public aggregate reads, activity-scaled polling (webhook-triggered
-sync exists, but there's no polling fallback for repos without the App installed),
-cache warming for popular repos, and author filtering / color-by-author.
+edge caching for public aggregate reads, cache warming for popular repos, and author
+filtering / color-by-author.
 
 ## Notes / known trade-offs
 

@@ -12,16 +12,39 @@ export async function getUserGithubToken(userId: string): Promise<string | null>
 }
 
 /**
+ * Any other user who has access to this repo and a GitHub OAuth token on
+ * file — the fallback resolveSyncToken reaches for when there's no specific
+ * requesting user (the automatic resync scanner doesn't have one) or that
+ * user has no token of their own (never linked GitHub OAuth). Returns a
+ * user id, not a token directly, so the caller goes through
+ * getUserGithubToken the same way as any other resolved user.
+ */
+export async function findAnyUserWithGithubToken(repoId: string): Promise<string | undefined> {
+  const access = await prisma.repoAccess.findMany({ where: { repoId }, select: { userId: true } });
+  if (access.length === 0) return undefined;
+  const account = await prisma.account.findFirst({
+    where: { userId: { in: access.map((a) => a.userId) }, provider: "github", access_token: { not: null } },
+    select: { userId: true },
+  });
+  return account?.userId;
+}
+
+/**
  * Which token to use for a GitHub API call against a repo. Priority:
  * 1. An installation token, if this repo was added via the GitHub App —
  *    the only path that works for private repos, and preferred for public
- *    ones too since it doesn't burn the user's own OAuth rate budget.
- * 2. The specific user's own OAuth token.
- * 3. The shared app-level token — public repos only, since it has no
- *    access to private ones at all.
+ *    ones too since it doesn't burn any one user's own OAuth rate budget.
+ * 2. The specific requesting user's own OAuth token, if there is one.
+ * 3. Any other user who has access to this repo and a token on file.
+ *
+ * Deliberately no shared/app-level fallback token — every sync goes
+ * through a real account's own GitHub access. A repo with no installation
+ * and nobody with a usable token genuinely can't be synced right now;
+ * callers should treat `undefined` here as "can't sync," not silently
+ * degrade to an unauthenticated call.
  */
 export async function resolveSyncToken(
-  repo: { isPrivate: boolean; installationId: string | null },
+  repo: { id: string; installationId: string | null },
   userId?: string | null
 ): Promise<string | undefined> {
   if (repo.installationId) return getInstallationToken(repo.installationId);
@@ -29,8 +52,12 @@ export async function resolveSyncToken(
     const token = await getUserGithubToken(userId);
     if (token) return token;
   }
-  if (repo.isPrivate) return undefined;
-  return process.env.GITHUB_SYNC_TOKEN;
+  const fallbackUserId = await findAnyUserWithGithubToken(repo.id);
+  if (fallbackUserId) {
+    const token = await getUserGithubToken(fallbackUserId);
+    if (token) return token;
+  }
+  return undefined;
 }
 
 export type UserGithubRepo = {

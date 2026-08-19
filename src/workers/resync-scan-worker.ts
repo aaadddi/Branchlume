@@ -25,42 +25,25 @@ const MAX_REPOS_PER_TICK = 25;
 // scale; revisit with a due-date-aware query if the repo table grows large.
 const CANDIDATE_POOL_SIZE = 200;
 
-type ScanCandidate = { id: string; isPrivate: boolean; installationId: string | null };
-
-/**
- * For a private repo with no GitHub App installation, the scanner has no
- * token of its own to sync with (see sync-worker.ts's UnrecoverableError
- * check — GITHUB_SYNC_TOKEN deliberately never covers private repos). Borrow
- * any user who both has access to the repo and a GitHub OAuth token on file,
- * same as a manual "re-sync" click would use if that user clicked it.
- */
-async function resolveScanSyncUserId(repoId: string): Promise<string | undefined> {
-  const access = await prisma.repoAccess.findMany({ where: { repoId }, select: { userId: true } });
-  if (access.length === 0) return undefined;
-  const account = await prisma.account.findFirst({
-    where: { userId: { in: access.map((a) => a.userId) }, provider: "github", access_token: { not: null } },
-    select: { userId: true },
-  });
-  return account?.userId;
-}
+type ScanCandidate = { id: string };
 
 async function scanForDueRepos() {
   const [neverSynced, candidates] = await Promise.all([
     // Never completed a first sync at all — the resync-due tiering below
     // doesn't apply (there's no lastSyncedAt to measure from), but these are
-    // exactly the repos that need this scanner most: without it, a private
-    // repo added with no valid token at the time just sits empty forever
-    // (see the "Repos that fail their first sync are invisible to the
-    // scanner forever" issue this fixes).
+    // exactly the repos that need this scanner most: without it, a repo
+    // added with no valid token at the time just sits empty forever (see
+    // the "Repos that fail their first sync are invisible to the scanner
+    // forever" issue this fixes).
     prisma.repo.findMany({
       where: { lastSyncedAt: null, archivedAt: null },
-      select: { id: true, isPrivate: true, installationId: true },
+      select: { id: true },
       orderBy: { createdAt: "asc" },
       take: MAX_REPOS_PER_TICK,
     }),
     prisma.repo.findMany({
       where: { lastSyncedAt: { not: null }, archivedAt: null },
-      select: { id: true, isPrivate: true, installationId: true, lastSyncedAt: true, lastActivityAt: true },
+      select: { id: true, lastSyncedAt: true, lastActivityAt: true },
       orderBy: { lastSyncedAt: "asc" },
       take: CANDIDATE_POOL_SIZE,
     }),
@@ -77,19 +60,17 @@ async function scanForDueRepos() {
   // due for a routine recheck.
   const due: ScanCandidate[] = [...neverSynced, ...dueForRescan].slice(0, MAX_REPOS_PER_TICK);
 
-  let enqueued = 0;
+  // No per-repo token resolution here anymore — resolveSyncToken (called
+  // once the job actually runs) now centrally borrows any RepoAccess user's
+  // token when there's no installation and no specific requesting user, so
+  // every due repo can just be enqueued uniformly. A repo that genuinely has
+  // no usable token anywhere fails fast via UnrecoverableError inside the
+  // job itself instead of being silently skipped here.
   for (const repo of due) {
-    const needsUserToken = repo.isPrivate && !repo.installationId;
-    const syncAsUserId = needsUserToken ? await resolveScanSyncUserId(repo.id) : undefined;
-    // No installation and nobody with access has a usable token on file —
-    // this repo genuinely can't be synced right now. Skip rather than
-    // enqueue a job we already know will fail, every single tick, forever.
-    if (needsUserToken && !syncAsUserId) continue;
-    await enqueueRepoSync(repo.id, syncAsUserId);
-    enqueued++;
+    await enqueueRepoSync(repo.id);
   }
 
-  return { scanned: neverSynced.length + candidates.length, enqueued };
+  return { scanned: neverSynced.length + candidates.length, enqueued: due.length };
 }
 
 export function createResyncScanWorker() {
