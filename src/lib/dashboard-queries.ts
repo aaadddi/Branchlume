@@ -95,3 +95,47 @@ export async function getStaleBranchesForUser(userId: string, staleDays = STALE_
     })
     .sort((a, b) => a.lastActivity.getTime() - b.lastActivity.getTime());
 }
+
+export type StaleIssue = {
+  repoId: string;
+  owner: string;
+  name: string;
+  number: number;
+  title: string;
+  lastActivity: Date;
+};
+
+/**
+ * Stale Issues widget's data — open issues with no recent activity.
+ * Issue.updatedAt is GitHub's own field, already bumped on any comment,
+ * label, or assignee change, so unlike branches there's no separate
+ * "activity" source to prefer — the row's own updatedAt is it.
+ */
+export async function getStaleIssuesForUser(userId: string, staleDays = STALE_DAYS): Promise<StaleIssue[]> {
+  const access = await prisma.repoAccess.findMany({
+    where: { userId, repo: { archivedAt: null } },
+    select: { repo: { select: { id: true, owner: true, name: true } } },
+  });
+  const repoById = new Map(access.map((a) => [a.repo.id, a.repo]));
+  const repoIds = [...repoById.keys()];
+  if (repoIds.length === 0) return [];
+
+  const cutoff = new Date(Date.now() - staleDays * 24 * 60 * 60 * 1000);
+  const issues = await prisma.issue.findMany({
+    where: { repoId: { in: repoIds }, state: "open", updatedAt: { lt: cutoff } },
+    select: { repoId: true, number: true, title: true, updatedAt: true },
+    orderBy: { updatedAt: "asc" },
+  });
+
+  return issues.map((issue) => {
+    const repo = repoById.get(issue.repoId)!;
+    return {
+      repoId: repo.id,
+      owner: repo.owner,
+      name: repo.name,
+      number: issue.number,
+      title: issue.title,
+      lastActivity: issue.updatedAt,
+    };
+  });
+}

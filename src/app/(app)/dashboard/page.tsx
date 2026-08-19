@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getSyncedReposForUser } from "@/lib/repos";
-import { getSyncHealthForUser, getStaleBranchesForUser } from "@/lib/dashboard-queries";
+import { getSyncHealthForUser, getStaleBranchesForUser, getStaleIssuesForUser } from "@/lib/dashboard-queries";
 import { getTopBranchesByRepo } from "@/lib/repo-cards";
 import {
   getWidgetConfigForUser,
@@ -22,6 +22,7 @@ import { ActivityWidget, type ActivityEvent } from "@/components/dashboard/activ
 import { OverviewWidget } from "@/components/dashboard/overview-widget";
 import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
+import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
 
 const TREND_DAYS = 14;
@@ -102,6 +103,7 @@ export default async function Dashboard() {
     openPRs,
     syncHealthRepos,
     staleBranches,
+    staleIssues,
     pinnedBranchesMap,
   ] = await Promise.all([
     prisma.branch.findMany({ where: { repoId: { in: repoIds } }, select: { mergedAt: true } }),
@@ -156,6 +158,7 @@ export default async function Dashboard() {
     }),
     widgetConfig.enabled.sync_health ? getSyncHealthForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
+    widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
   ]);
 
@@ -264,6 +267,7 @@ export default async function Dashboard() {
         {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
         {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
         {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
+        {widgetConfig.enabled.stale_issues && <StaleIssuesWidget issues={staleIssues} />}
         {widgetConfig.enabled.overview && (
           <div className="lg:col-span-2">
             <OverviewWidget
