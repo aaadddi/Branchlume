@@ -94,7 +94,10 @@ export function BranchDetailPanel({
   const contributorCount = contributors?.length ?? branch.uniqueAuthors;
 
   return (
-    <div className="mt-6 overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
+    // No card chrome of its own — merged into TimelineClient's own card,
+    // swapped in below the chart in place of CommitsPanel when a branch is
+    // selected.
+    <div className="overflow-hidden">
       <div className="px-6 pt-4">
         <button onClick={onClose} className="mb-3 text-xs text-muted hover:text-accent-ink dark:hover:text-accent">
           &larr; Back to timeline
