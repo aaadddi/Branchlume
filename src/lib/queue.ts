@@ -8,6 +8,12 @@ export type RepoSyncJobData = {
   // is required for private repos and is otherwise just as valid for public
   // ones. Absent for manual re-syncs / curated-repo refreshes.
   syncAsUserId?: string;
+  // "pr-only" (see enqueuePullRequestOnlySync) skips the commit-history walk
+  // entirely — just fetchPullRequests + upsertPullRequests. Absent means a
+  // normal full sync. Only pull_request/pull_request_review/check_suite
+  // webhooks request this; push still triggers a full sync since only a push
+  // can change commit history.
+  mode?: "pr-only";
 };
 
 export const REPO_SYNC_QUEUE = "repo-sync";
@@ -113,6 +119,32 @@ export async function enqueueRepoSync(
     await releaseRepoSyncLock(repoId);
     throw err;
   }
+}
+
+/** Separate id namespace from repoSyncJobId — a pr-only refresh must never dedupe against (or block on) a full sync for the same repo. No `:` for the same reason as repoSyncJobId. */
+function prOnlySyncJobId(repoId: string): string {
+  return `pr-only-${repoId}`;
+}
+
+/**
+ * The lightweight counterpart to enqueueRepoSync, for pull_request/
+ * pull_request_review/check_suite webhooks — those only ever need
+ * `PullRequest` rows refreshed, not a full commit-history walk. Deliberately
+ * doesn't touch acquireRepoSyncLock: a pr-only job never writes
+ * lastSyncedCursor/lastSyncedAt (the only things that lock protects), and
+ * upsertPullRequests is a natural-key upsert, safe to run concurrently with
+ * an in-progress full sync for the same repo. Still dedupes against itself
+ * via BullMQ's own jobId, same as enqueueRepoSync, so a burst of review/CI
+ * webhooks for one repo collapses into a single pending refresh.
+ */
+export async function enqueuePullRequestOnlySync(repoId: string): Promise<{ enqueued: boolean }> {
+  const jobId = prOnlySyncJobId(repoId);
+  const existing = await repoSyncQueue.getJob(jobId);
+  if (existing && ["completed", "failed"].includes(await existing.getState())) {
+    await existing.remove();
+  }
+  await repoSyncQueue.add(REPO_SYNC_QUEUE, { repoId, mode: "pr-only" }, { jobId });
+  return { enqueued: true };
 }
 
 export const RESYNC_SCAN_QUEUE = "resync-scan";

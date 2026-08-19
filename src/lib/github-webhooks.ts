@@ -5,6 +5,7 @@
 // means the worker's import graph never has to load it.
 import { prisma } from "@/lib/prisma";
 import { triggerManualSync } from "@/lib/repos";
+import { enqueuePullRequestOnlySync } from "@/lib/queue";
 import { getGithubApp, upsertInstallationRecord, releaseInstallation, releaseRepo } from "@/lib/github-app";
 
 // Registered once per process — Node caches the module, so importing this
@@ -24,14 +25,17 @@ githubApp.webhooks.on("push", async ({ payload }) => {
   await triggerManualSync(repo.id);
 });
 
-// PR/review/CI state (PullRequest.reviewDecision, checkStatus, Issue rows)
-// only changes on these — a push alone won't catch someone approving a
-// review or CI finishing with no new commits. Reuses the exact same
-// debounced full resync as `push` rather than a separate lightweight path;
-// the resync-scan poller (lib/resync-schedule.ts) is the safety net for any
-// delivery this misses. Scoped to `check_suite.completed` specifically —
-// `requested`/`in_progress` fire far more often and carry no new state
-// worth a resync.
+// PR/review/CI state (PullRequest.reviewDecision, checkStatus) only changes
+// on these — a push alone won't catch someone approving a review or CI
+// finishing with no new commits. Runs the lightweight pr-only refresh
+// (fetchPullRequests + upsertPullRequests, no commit-history walk) rather
+// than a full resync — a review approval doesn't change commit history, so
+// re-walking it on every one of these would be needless GitHub API load.
+// The resync-scan poller (lib/resync-schedule.ts) is still the safety net
+// for anything this misses, including catching up commit history itself if
+// a push delivery was ever missed. Scoped to `check_suite.completed`
+// specifically — `requested`/`in_progress` fire far more often and carry no
+// new state worth a refresh.
 githubApp.webhooks.on(
   ["pull_request", "pull_request_review", "check_suite.completed"],
   async ({ payload }) => {
@@ -40,8 +44,9 @@ githubApp.webhooks.on(
     const repo = await prisma.repo.findUnique({
       where: { owner_name: { owner, name: payload.repository.name } },
     });
-    if (!repo?.installationId) return;
-    await triggerManualSync(repo.id);
+    // Same "we don't sync this anymore" gate triggerManualSync applies for push.
+    if (!repo?.installationId || repo.archivedAt) return;
+    await enqueuePullRequestOnlySync(repo.id);
   }
 );
 
