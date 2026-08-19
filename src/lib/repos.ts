@@ -15,6 +15,8 @@ export type SyncedRepo = {
   lastSyncError: string | null;
   lastSyncedAt: Date | null;
   archivedAt: Date | null;
+  /** Opt-in gate for sending this repo's code to an LLM (ROADMAP.md R1). */
+  aiEnabled: boolean;
 };
 
 /**
@@ -57,6 +59,7 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
           lastSyncFailedAt: true,
           lastSyncError: true,
           archivedAt: true,
+          aiEnabled: true,
         },
       },
     },
@@ -72,6 +75,7 @@ export async function getSyncedReposForUser(userId: string): Promise<SyncedRepo[
     lastSyncError: repoSyncStatus(repo) === "failed" ? repo.lastSyncError : null,
     lastSyncedAt: repo.lastSyncedAt,
     archivedAt: repo.archivedAt,
+    aiEnabled: repo.aiEnabled,
   }));
 }
 
@@ -232,4 +236,18 @@ export async function addRepoForUser(
   }
 
   return { ok: true, repoId: repo.id, isNew };
+}
+
+/**
+ * Opt a repo in or out of AI features. Scoped through RepoAccess rather than
+ * taking a bare repoId: a public Repo row is shared by every user who synced
+ * it, so this must confirm the caller actually has it before flipping a flag
+ * that causes their code to be sent to a model provider.
+ */
+export async function setRepoAiEnabled(userId: string, repoId: string, enabled: boolean): Promise<void> {
+  const access = await prisma.repoAccess.findUnique({
+    where: { userId_repoId: { userId, repoId } },
+  });
+  if (!access) return;
+  await prisma.repo.update({ where: { id: repoId }, data: { aiEnabled: enabled } });
 }

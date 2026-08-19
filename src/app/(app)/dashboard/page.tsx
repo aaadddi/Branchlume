@@ -25,6 +25,14 @@ import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
+import { DigestWidget } from "@/components/dashboard/digest-widget";
+import { getDigestsForUser, setRiskFlagReviewed } from "@/lib/digest-queries";
+import { digestWindow, isDigestPeriod, type DigestPeriod } from "@/lib/digest";
+import { AttributionWidget } from "@/components/dashboard/attribution-widget";
+import { RiskWidget } from "@/components/dashboard/risk-widget";
+import { getAttributionForUser } from "@/lib/attribution-queries";
+import { enqueueDigest } from "@/lib/queue";
+import { userCanReadRepo } from "@/lib/repo-access";
 
 const TREND_DAYS = 14;
 const STALE_PR_DAYS = 14;
@@ -73,6 +81,39 @@ async function toggleWidgetAction(type: SingletonWidgetType, enabled: boolean) {
   const session = await auth();
   if (!session?.user) return;
   await setWidgetEnabled(session.user.id, type, enabled);
+  revalidatePath("/dashboard");
+}
+
+async function generateDigestAction(formData: FormData) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  const repoId = formData.get("repoId") as string | null;
+  if (!repoId) return;
+
+  // Authorize against the repo itself, not just the form input — a repoId in
+  // a POST body is user-controlled, and generating a digest reads the repo's
+  // source code.
+  const repo = await prisma.repo.findUnique({ where: { id: repoId } });
+  if (!repo || !repo.aiEnabled) return;
+  if (!(await userCanReadRepo(repo, session.user.id))) return;
+
+  // Enqueue only. The LLM call happens in the worker; this action returns as
+  // soon as the job is accepted, so the request never waits on a model.
+  const period = (formData.get("period") as string | null) ?? "24h";
+  const { windowStart, windowEnd } = digestWindow(isDigestPeriod(period) ? period : "24h");
+  await enqueueDigest(repoId, windowStart, windowEnd);
+  revalidatePath("/dashboard");
+}
+
+async function toggleRiskFlagAction(digestId: string, rule: string, reviewed: boolean) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  // Authorization (does this user actually have this digest's repo synced)
+  // lives in setRiskFlagReviewed itself, not here — same split as the digest
+  // generate action above.
+  await setRiskFlagReviewed(session.user.id, digestId, rule, reviewed);
   revalidatePath("/dashboard");
 }
 
@@ -128,6 +169,10 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     );
   }
 
+  const digestPeriod: DigestPeriod = isDigestPeriod(typeof sp.digest === "string" ? sp.digest : undefined)
+    ? (sp.digest as DigestPeriod)
+    : "24h";
+
   const widgetConfig = await getWidgetConfigForUser(userId);
   const pinnedIds = widgetConfig.pinnedRepoIds.filter((id) => repoIds.includes(id));
 
@@ -144,6 +189,8 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     staleBranches,
     staleIssues,
     pinnedBranchesMap,
+    digests,
+    attribution,
   ] = await Promise.all([
     prisma.branch.findMany({ where: { repoId: { in: repoIds } }, select: { mergedAt: true } }),
     prisma.branch.groupBy({ by: ["repoId"], where: { repoId: { in: repoIds } }, _count: { _all: true } }),
@@ -207,6 +254,8 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
+    widgetConfig.enabled.digest ? getDigestsForUser(userId, digestPeriod) : Promise.resolve([]),
+    widgetConfig.enabled.attribution ? getAttributionForUser(userId, range.from) : Promise.resolve(null),
   ]);
 
   const branchCountByRepo = new Map(branchCounts.map((b) => [b.repoId, b._count._all]));
@@ -317,6 +366,18 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
           saying the same) sit side by side instead of each claiming a
           mostly-empty full-width row. */}
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {widgetConfig.enabled.digest && (
+          <div className="lg:col-span-2">
+            <DigestWidget digests={digests} generateAction={generateDigestAction} period={digestPeriod} />
+          </div>
+        )}
+        {widgetConfig.enabled.attribution && attribution && (
+          // range.label is "this week" for the unfiltered "all" case (the
+          // Overview widget's default framing); attribution with from=null
+          // genuinely counts everything, so it needs the honest label.
+          <AttributionWidget stats={attribution} rangeLabel={range.from ? range.label : "all time"} />
+        )}
+        {widgetConfig.enabled.risk && <RiskWidget digests={digests} toggleAction={toggleRiskFlagAction} />}
         {widgetConfig.enabled.repos && (
           <div className="lg:col-span-2">
             <ReposWidget repos={repoSummaries} />

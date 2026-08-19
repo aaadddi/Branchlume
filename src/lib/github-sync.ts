@@ -11,6 +11,9 @@ export type NormalizedEvent = {
   branch: string | null;
   timestamp: Date;
   messageSummary: string | null;
+  /** Only commit events carry these — they feed agent attribution (lib/agent-attribution.ts). */
+  messageBody?: string | null;
+  committerLogin?: string | null;
 };
 
 const HISTORY_PAGE_SIZE = 100;
@@ -70,6 +73,8 @@ type CommitHistoryPage = {
             oid: string;
             committedDate: string;
             messageHeadline: string | null;
+            messageBody: string | null;
+            committer: { user: { login: string } | null } | null;
             author: {
               name: string | null;
               email: string | null;
@@ -122,6 +127,12 @@ export async function fetchCommitHistoryPage(
                     oid
                     committedDate
                     messageHeadline
+                    messageBody
+                    committer {
+                      user {
+                        login
+                      }
+                    }
                     author {
                       name
                       email
@@ -169,6 +180,8 @@ export async function fetchCommitHistoryPage(
         branch: branchRef.name,
         timestamp: new Date(commit.committedDate),
         messageSummary: commit.messageHeadline ?? null,
+        messageBody: commit.messageBody ?? null,
+        committerLogin: commit.committer?.user?.login ?? null,
       };
     }
   );

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",
+    "@google/genai": "^2.17.1",
     "@prisma/client": "^6.19.3",
     "bullmq": "^6.0.9",
     "ioredis": "^6.0.0",
