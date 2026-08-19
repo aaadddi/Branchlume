@@ -16,16 +16,14 @@ const HISTORY_PAGE_SIZE = 100;
 
 /**
  * `token` is whatever resolveSyncToken (user-github.ts) decided to use —
- * an installation token, a specific user's OAuth token, the shared
- * GITHUB_SYNC_TOKEN for a public repo with neither, or `undefined` for a
- * private repo it explicitly declined to guess a token for. That last case
- * used to silently fall back to GITHUB_SYNC_TOKEN here, which defeated
- * resolveSyncToken's decision and sent every such call to GitHub with a
- * token that's guaranteed to fail against a private repo — so this makes
- * an unauthenticated request instead (public repos work, private repos get
- * a clean 404 from GitHub) rather than pretending resolveSyncToken said
- * something it didn't. Callers that can't tolerate `undefined` here should
- * check for it themselves before calling (see sync-worker.ts).
+ * an installation token, a specific user's own OAuth token, or another
+ * RepoAccess user's token borrowed as a fallback. No shared/app-level
+ * token exists here at all — every real call goes through some account's
+ * own GitHub access. `undefined` means resolveSyncToken found nobody with
+ * usable access; this makes an unauthenticated request in that case rather
+ * than guessing with a credential that isn't actually anyone's. Callers
+ * that can't tolerate `undefined` here should check for it themselves
+ * before calling (see sync-worker.ts's UnrecoverableError check).
  */
 export function getOctokit(token?: string): Octokit {
   return new Octokit(token ? { auth: token } : {});

@@ -69,12 +69,16 @@ GitHub  --(GraphQL/REST)-->  sync worker (BullMQ)  -->  Postgres
    - `AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` — from a GitHub OAuth App
      (github.com → Settings → Developer settings → OAuth Apps). Callback URL:
      `http://localhost:3000/api/auth/callback/github`
-   - `GITHUB_SYNC_TOKEN` — a token used for public-repo sync (stands in for the
-     GitHub App's app-level token, which isn't wired up yet). A personal access
-     token with no scopes works fine for public repos.
    - `GITHUB_APP_*` — powers the private-repo/org installation flow (Settings → "Connect
      private repos"). See `.env.sample` for the exact GitHub App settings to use when
      creating it. Optional for local dev if you only care about public repos.
+
+   No shared/app-level sync token exists — every sync (public or private repo) goes
+   through a real account's own GitHub access: an installation token if the repo was
+   added via the GitHub App, otherwise the signed-in user's own OAuth token (or, for
+   the automatic resync scanner, borrowed from any other account that has access to
+   the same repo and a token on file). A repo with nobody's usable token fails fast
+   instead of guessing with a credential that isn't actually anyone's.
 
 4. **Run migrations**: `npx prisma migrate deploy`
 

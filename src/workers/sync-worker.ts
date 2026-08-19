@@ -41,14 +41,14 @@ async function processRepoSync(job: Job<RepoSyncJobData>) {
   // installation tokens in-process for their real ~59min lifetime, so this
   // only ever hits the network when the previous one has actually expired.
   const token = await resolveSyncToken(repo, job.data.syncAsUserId);
-  // resolveSyncToken already decided this repo can't be synced (no
-  // installation, no usable per-user token, and it's private so the shared
-  // GITHUB_SYNC_TOKEN doesn't apply) — don't burn 5 retries × exponential
-  // backoff finding that out the hard way against GitHub's API. Also spares
-  // the shared token's rate limit, which every public repo's sync depends on.
-  if (repo.isPrivate && !token) {
+  // No shared fallback token exists (see resolveSyncToken) — if nothing
+  // resolved (no installation, no requesting user's token, no other
+  // RepoAccess user with one either), this repo genuinely can't sync right
+  // now, public or private. Fail fast instead of burning 5 retries ×
+  // exponential backoff against a call that has no chance of succeeding.
+  if (!token) {
     throw new UnrecoverableError(
-      `no usable GitHub token for private repo ${repo.owner}/${repo.name} (no installation, no per-user token)`
+      `no usable GitHub token for ${repo.owner}/${repo.name} (no installation, no per-user token from any account with access)`
     );
   }
   const octokit = getOctokit(token);
