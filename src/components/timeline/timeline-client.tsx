@@ -623,9 +623,18 @@ export function TimelineClient({
   // for discrete jumps (presets, drag-select). Range-driven data refetching
   // is already debounced (see the effect below), so this is cheap even at
   // native wheel-event rates.
+  //
+  // Requires Ctrl/Cmd — a plain scroll over the chart no longer hijacks the
+  // page's own scroll. Previously it did (preventDefault on every wheel
+  // event here, zoom-only, no way to just scroll past the chart), which is
+  // exactly what made the timeline feel "janky" and branches vanish: anyone
+  // scrolling the page with the cursor over the chart got an unexpected,
+  // uncontrolled zoom instead. Same modifier convention as Figma/Google
+  // Maps — plain scroll pans the page, Ctrl/Cmd+scroll zooms the chart.
   const WHEEL_ZOOM_STEP = 0.15;
   const MIN_RANGE_MS = DAY_MS;
   function onWheelZoom(e: React.WheelEvent<SVGRectElement>) {
+    if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * WIDTH;
@@ -801,9 +810,10 @@ export function TimelineClient({
 
       {/* Middle section of the toolbar/chart/commits card — no rounding or
           shadow of its own since the commits section below is now what
-          closes the card out. */}
+          closes the card out. Side-by-side (chart | commits) was tried and
+          looked cluttered live — back to stacked. */}
       <div className="overflow-x-auto border border-t-0 border-border" style={{ backgroundColor: SURFACE }}>
-        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[1000px] w-full select-none">
+        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="min-w-[720px] w-full select-none">
           {/* drag-to-zoom + scroll-to-zoom hit area — rendered first (i.e.
               underneath) so clicks on branches/commits/releases painted
               after it take priority; only genuinely empty space falls
@@ -820,7 +830,9 @@ export function TimelineClient({
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onWheel={onWheelZoom}
-          />
+          >
+            <title>Drag to select a range · Ctrl/Cmd + scroll to zoom</title>
+          </rect>
 
           {/* main line: single continuous thin line, clickable to open its own panel */}
           <g className="cursor-pointer" onClick={onMainClick}>
