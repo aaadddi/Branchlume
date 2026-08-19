@@ -49,11 +49,37 @@ export function getGithubApp(): App {
 
 /** A bearer token scoped to exactly this installation's granted repos — plugs straight into the existing getOctokit(token) in lib/github-sync.ts. */
 export async function getInstallationToken(installationId: string): Promise<string> {
-  const auth = (await getGithubApp().octokit.auth({
-    type: "installation",
-    installationId: Number(installationId),
-  })) as { token: string };
-  return auth.token;
+  try {
+    const auth = (await getGithubApp().octokit.auth({
+      type: "installation",
+      installationId: Number(installationId),
+    })) as { token: string };
+    return auth.token;
+  } catch (err) {
+    // A 404 here means the installation itself is gone (app uninstalled,
+    // suspended, or the ID is otherwise dead) — normally self-healed by the
+    // installation.deleted/suspend webhook (see github-webhooks.ts), but if
+    // that specific delivery was ever missed, resolveSyncToken would
+    // otherwise keep calling this forever: the resync-scan worker retries
+    // every tick, indefinitely, against an installation that can never
+    // succeed. React to it here directly instead of only reactively through
+    // webhooks, so one failed sync clears it for good rather than repeating.
+    if (err && typeof err === "object" && "status" in err && err.status === 404) {
+      await markInstallationGone(installationId);
+      throw new Error(
+        `GitHub App installation ${installationId} no longer exists — cleared from every repo it was attached to (self-healed, was not caught by a webhook)`
+      );
+    }
+    throw err;
+  }
+}
+
+/** Shared by the reactive 404 check above and the installation.deleted/suspend webhook handler — same two writes either way. */
+export async function markInstallationGone(installationId: string) {
+  await prisma.githubAppInstallation
+    .update({ where: { installationId }, data: { suspendedAt: new Date() } })
+    .catch(() => {}); // registry row may not exist if the callback never ran for this install
+  await releaseInstallation(installationId);
 }
 
 type UserOAuthTokens = {

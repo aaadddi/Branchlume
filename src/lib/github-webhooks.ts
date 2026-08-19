@@ -5,7 +5,7 @@
 // means the worker's import graph never has to load it.
 import { prisma } from "@/lib/prisma";
 import { triggerManualSync } from "@/lib/repos";
-import { getGithubApp, upsertInstallationRecord, releaseInstallation, releaseRepo } from "@/lib/github-app";
+import { getGithubApp, upsertInstallationRecord, markInstallationGone, releaseRepo } from "@/lib/github-app";
 
 // Registered once per process — Node caches the module, so importing this
 // file (which the webhook route does, to call verifyAndDispatchWebhook) is
@@ -50,11 +50,7 @@ githubApp.webhooks.on("installation.created", async ({ payload }) => {
 });
 
 githubApp.webhooks.on(["installation.deleted", "installation.suspend"], async ({ payload }) => {
-  const installationId = String(payload.installation.id);
-  await prisma.githubAppInstallation
-    .update({ where: { installationId }, data: { suspendedAt: new Date() } })
-    .catch(() => {}); // registry row may not exist if the callback never ran for this install
-  await releaseInstallation(installationId);
+  await markInstallationGone(String(payload.installation.id));
 });
 
 githubApp.webhooks.on("installation.unsuspend", async ({ payload }) => {
