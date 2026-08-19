@@ -246,29 +246,44 @@ export default async function Dashboard() {
         <DashboardCustomizePanel enabled={widgetConfig.enabled} toggleAction={toggleWidgetAction} />
       </div>
 
-      <div className="mt-6 flex flex-col gap-4">
-        {widgetConfig.enabled.repos && <ReposWidget repos={repoSummaries} />}
+      {/* Grid, not a single full-width stack — a widget only takes the
+          full row when its content actually needs the room (a stat+chart
+          combo, a list that regularly runs long, a card grid of pins).
+          Everything else is one column wide so two short widgets (e.g.
+          "Sync health" saying "nothing to check" and "Stale branches"
+          saying the same) sit side by side instead of each claiming a
+          mostly-empty full-width row. */}
+      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {widgetConfig.enabled.repos && (
+          <div className="lg:col-span-2">
+            <ReposWidget repos={repoSummaries} />
+          </div>
+        )}
         {widgetConfig.enabled.needs_attention && <NeedsAttentionWidget prs={attentionPRs} />}
         {widgetConfig.enabled.open_prs && <OpenPRsWidget prs={openPRItems} />}
         {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
         {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
         {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
         {widgetConfig.enabled.overview && (
-          <OverviewWidget
-            repoCount={repos.length}
-            branchCount={totalOpenBranches}
-            contributorCount={totalContributors}
-            commitsThisWeek={commitsThisWeek}
-            trend={trend}
-            trendPoints={trendPoints}
-          />
+          <div className="lg:col-span-2">
+            <OverviewWidget
+              repoCount={repos.length}
+              branchCount={totalOpenBranches}
+              contributorCount={totalContributors}
+              commitsThisWeek={commitsThisWeek}
+              trend={trend}
+              trendPoints={trendPoints}
+            />
+          </div>
         )}
-        <PinnedReposWidget
-          repos={pinnedRepos}
-          availableRepos={availableToPin}
-          pinAction={pinRepoAction}
-          unpinAction={unpinRepoAction}
-        />
+        <div className="lg:col-span-2">
+          <PinnedReposWidget
+            repos={pinnedRepos}
+            availableRepos={availableToPin}
+            pinAction={pinRepoAction}
+            unpinAction={unpinRepoAction}
+          />
+        </div>
       </div>
     </div>
   );
