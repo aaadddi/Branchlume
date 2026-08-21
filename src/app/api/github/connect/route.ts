@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { getInstallationUrl, isGithubAppConfigured } from "@/lib/github-app";
+import { getUserAuthorizationUrl, isGithubAppConfigured } from "@/lib/github-app";
 
 /**
  * Where sign-in redirects to right after the OAuth App login completes —
@@ -17,8 +17,13 @@ export async function GET(request: Request) {
   if (isGithubAppConfigured()) {
     const connection = await prisma.githubAppUserAuth.findUnique({ where: { userId: session.user.id } });
     if (!connection) {
-      const installUrl = await getInstallationUrl();
-      return NextResponse.redirect(installUrl);
+      // getUserAuthorizationUrl, not getInstallationUrl: the latter dead-ends
+      // on GitHub's own settings page with no way back whenever the app
+      // happens to already be installed on this account — see its doc
+      // comment in lib/github-app.ts for the full story. This is what a
+      // first-time "connect" actually needs.
+      const authUrl = await getUserAuthorizationUrl(new URL("/api/github/installations/callback", request.url).toString());
+      return NextResponse.redirect(authUrl);
     }
   }
 

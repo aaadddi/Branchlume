@@ -124,9 +124,40 @@ export async function listInstallationRepos(userAccessToken: string, installatio
   return repos;
 }
 
-/** The public "install this app" URL — fetched once (via GET /app) and cached for the process lifetime by the SDK itself. */
+/**
+ * The public "install this app" URL — fetched once (via GET /app) and cached
+ * for the process lifetime by the SDK itself.
+ *
+ * Only correct for a user who is *managing* an installation they already
+ * have (Settings' "Manage installation" link): GitHub's own behavior for
+ * `/installations/new` differs by whether the app is already installed on
+ * the visitor's account. Not installed yet -> the normal install-then-
+ * redirect-back flow. Already installed -> GitHub sends them straight to
+ * `github.com/settings/installations/{id}` instead, with no redirect back to
+ * us at all — there's nothing left for this URL to "install". That silent
+ * fork is exactly what stranded first-time sign-ins whenever the app
+ * happened to already be on their GitHub account (e.g. installed in an
+ * earlier attempt, or on a repo they manage) but our DB had no record of it
+ * yet. Use getUserAuthorizationUrl for that "just connected" case instead —
+ * it always completes the round trip.
+ */
 export async function getInstallationUrl(): Promise<string> {
   return getGithubApp().getInstallationUrl();
+}
+
+/**
+ * The GitHub App's own OAuth "authorize" URL — what actually belongs behind
+ * a first-time "Connect private repos" / sign-in button, as opposed to
+ * getInstallationUrl above. Unlike that URL, this one always ends with
+ * GitHub redirecting back to `redirectUrl` with a `code` — whether the app
+ * was already installed on the visitor's account or not — because it's an
+ * OAuth authorization request, not an installation request. If the app
+ * isn't installed yet, GitHub folds the install prompt into this same flow
+ * before redirecting back.
+ */
+export async function getUserAuthorizationUrl(redirectUrl: string): Promise<string> {
+  const { url } = getGithubApp().oauth.getWebFlowAuthorizationUrl({ redirectUrl });
+  return url;
 }
 
 /** App-level (JWT) lookup of an installation's own details — the setup callback only gets an installation_id, not the account info that comes with it. */
