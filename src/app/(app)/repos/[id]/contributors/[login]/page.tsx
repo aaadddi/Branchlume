@@ -69,7 +69,7 @@ export default async function ContributorDetailPage({ params }: PageProps<"/repo
     .sort((a, b) => (a.bucketStart < b.bucketStart ? -1 : 1));
 
   return (
-    <RepoShell repo={repo} status={status} topBranches={topBranches} activeTab="contributors">
+    <RepoShell repo={repo} status={status} lastSyncError={repo.lastSyncError} topBranches={topBranches} activeTab="contributors">
       <div className="mx-auto max-w-[900px] px-4 py-8 sm:px-6 md:px-8">
         <Link href={`/repos/${id}/contributors`} className="text-sm text-muted hover:text-foreground">
           &larr; all contributors

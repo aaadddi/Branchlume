@@ -37,7 +37,7 @@ export default async function IssuesPage({ params, searchParams }: PageProps<"/r
   ]);
 
   return (
-    <RepoShell repo={repo} status={repoStatus} topBranches={topBranches} activeTab="issues">
+    <RepoShell repo={repo} status={repoStatus} lastSyncError={repo.lastSyncError} topBranches={topBranches} activeTab="issues">
       <div className="mx-auto max-w-[900px] px-4 py-8 sm:px-6 md:px-8">
         <div className="mb-4 flex gap-1">
           <Link

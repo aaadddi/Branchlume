@@ -6,12 +6,8 @@ import { StatusPill, type SyncStatus } from "@/components/status-pill";
 import { RepoSyncPoller } from "@/components/repo-sync-poller";
 import { relativeTime } from "@/lib/format";
 
-const TABS = [
-  { key: "timeline", label: "Timeline", href: "" },
-  { key: "changelog", label: "Changelog", href: "/changelog" },
-  { key: "contributors", label: "Contributors", href: "/contributors" },
-  { key: "issues", label: "Issues", href: "/issues" },
-] as const;
+/** What section of a repo is currently open — still needed to pick the Changelog count/link below and to know when we're already on it. */
+type RepoTab = "timeline" | "changelog" | "contributors" | "issues";
 
 /**
  * Per-tab counts shown right in the nav label — replaced an earlier version
@@ -25,6 +21,7 @@ export async function RepoShell({
   repo,
   status,
   lastSyncedAt,
+  lastSyncError,
   archivedAt,
   topBranches,
   activeTab,
@@ -34,9 +31,18 @@ export async function RepoShell({
   status: SyncStatus;
   /** Only used when `archivedAt` is set — an archived repo shows "Last synced" instead of a live status pill, since it no longer syncs at all. */
   lastSyncedAt?: Date | null;
+  /**
+   * Shown as the "Failed" pill's hover tooltip — otherwise the header offers
+   * no way to find out what failed short of digging into Manage Repos. A
+   * successful sync always clears this column (see sync-worker.ts), so it's
+   * safe to pass through unconditionally: it can only be non-null when the
+   * status is actually "failed" right now, never a stale leftover from an
+   * earlier failure that a later sync fixed.
+   */
+  lastSyncError?: string | null;
   archivedAt?: Date | null;
   topBranches: ThumbnailBranch[];
-  activeTab: (typeof TABS)[number]["key"];
+  activeTab: RepoTab;
   children: ReactNode;
 }) {
   const [commitCount, openIssueCount, releaseCount, contributorCount] = await Promise.all([
@@ -45,7 +51,7 @@ export async function RepoShell({
     prisma.event.count({ where: { repoId: repo.id, type: "release_tag" } }),
     prisma.author.count({ where: { repoId: repo.id } }),
   ]);
-  const tabCounts: Record<(typeof TABS)[number]["key"], number> = {
+  const tabCounts: Record<RepoTab, number> = {
     timeline: commitCount,
     changelog: releaseCount,
     contributors: contributorCount,
@@ -62,12 +68,17 @@ export async function RepoShell({
           &larr; back
         </Link>
 
-        <div className="mt-4 flex items-center gap-3">
+        {/* flex-wrap: the header used to be just thumbnail + name/status, which
+            always fit one line. The Changelog link is a third item pushed to
+            the far right with ml-auto, and a long repo name plus that link
+            can outgrow a narrow screen — wrap lets it drop to its own line
+            instead of clipping. */}
+        <div className="mt-4 flex flex-wrap items-center gap-3">
           <div className="flex h-11 w-16 items-center justify-center rounded-xl border border-border bg-surface shadow-card">
             <BranchThumbnail branches={topBranches} width={56} height={30} />
           </div>
-          <div>
-            <div className="text-lg font-semibold">{repo.name}</div>
+          <div className="min-w-0">
+            <div className="truncate text-lg font-semibold">{repo.name}</div>
             <div className="flex items-center gap-2 text-xs text-muted">
               {repo.owner}
               {archivedAt ? (
@@ -80,27 +91,26 @@ export async function RepoShell({
                   {lastSyncedAt ? `Last synced ${relativeTime(lastSyncedAt)}` : "Never synced"}
                 </span>
               ) : (
-                <StatusPill status={status} />
+                <StatusPill status={status} title={lastSyncError ?? undefined} />
               )}
             </div>
           </div>
-        </div>
 
-        <nav className="mt-5 flex gap-1 border-b border-border">
-          {TABS.map((t) => (
+          {/* The Timeline/Changelog/Contributors/Issues tab bar that used to
+              sit below the header is gone — the timeline page now embeds
+              compact Contributors and Issues sections of its own (each with
+              its own "View all" link to the full page), so the only route
+              that bar was the sole way to reach is Changelog. That stays
+              reachable here instead of restoring a whole nav row for it. */}
+          {activeTab !== "changelog" && (
             <Link
-              key={t.key}
-              href={`/repos/${repo.id}${t.href}`}
-              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${
-                activeTab === t.key
-                  ? "border-accent text-accent-ink dark:text-accent"
-                  : "border-transparent text-muted hover:text-foreground"
-              }`}
+              href={`/repos/${repo.id}/changelog`}
+              className="ml-auto shrink-0 text-xs text-muted hover:text-accent-ink dark:hover:text-accent"
             >
-              {t.label} <span className="text-xs text-muted-faint">{tabCounts[t.key]}</span>
+              Changelog{tabCounts.changelog > 0 ? ` (${tabCounts.changelog})` : ""}
             </Link>
-          ))}
-        </nav>
+          )}
+        </div>
       </div>
       {children}
     </div>
