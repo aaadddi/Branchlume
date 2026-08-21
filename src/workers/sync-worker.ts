@@ -11,6 +11,7 @@ import {
   fetchPullRequests,
   fetchIssues,
   type NormalizedEvent,
+  type PRWalkOptions,
 } from "../lib/github-sync.ts";
 import { insertEvents } from "../lib/insert-events.ts";
 import { rollupAggregates } from "../lib/aggregates.ts";
@@ -24,7 +25,40 @@ import { resolveSyncToken } from "../lib/user-github.ts";
 // "don't lose the cursor position on partial failure").
 const MAX_PAGES_PER_RUN = 20;
 
+// The PR walks get their own, smaller per-run budget: each page carries an
+// AUTHOR_SAMPLE_SIZE commit sample per PR, so these pages are heavier than
+// commit-history pages and a run that spends its whole budget here would
+// stall the rest of the sync behind it. A 400-PR repo finishes its one-time
+// backfill in 8 pages — comfortably inside a single run at this budget.
+const MAX_PR_PAGES_PER_RUN = 10;
+
+// A bounded incremental walk: however many PRs changed since the last sync,
+// past this it's cheaper to let the next tick pick up the tail than to keep
+// paginating under an ordering that shifts while we walk it (see
+// PRWalkOptions). Only ever reached by a repo waking up from a long quiet
+// stretch with a burst of activity.
+const MAX_PR_INCREMENTAL_PAGES = 5;
+
 const EPOCH = new Date(0);
+
+/**
+ * Which walk a PR fetch should do this run: the one-time oldest-first
+ * backfill while it's still unfinished, otherwise the cheap
+ * newest-updated-first pass that stops as soon as it sees something
+ * unchanged. Shared by both PR walks below so they can't drift apart.
+ */
+function prWalkStart(done: boolean, cursor: string | null, since: Date | null): PRWalkOptions {
+  if (!done) return { mode: "backfill", after: cursor };
+  // A repo with no completed sync yet has nothing to be incremental
+  // against — EPOCH makes the cutoff check a no-op rather than skipping
+  // everything.
+  return { mode: "incremental", since: since ?? EPOCH, after: null };
+}
+
+/** Whether a paginated walk should keep going. */
+function shouldContinue(page: { hasNextPage: boolean; stoppedAtCutoff: boolean }, budgetLeft: number) {
+  return page.hasNextPage && !page.stoppedAtCutoff && budgetLeft > 0;
+}
 
 /**
  * Dispatches on job.data.mode. "pr-only" is the lightweight path enqueued
@@ -57,8 +91,17 @@ async function processPullRequestOnlySync(job: Job<RepoSyncJobData>) {
     );
   }
   const octokit = getOctokit(token);
-  const prSnapshots = await fetchPullRequests(octokit, repo.owner, repo.name);
-  await upsertPullRequests(repo.id, prSnapshots);
+  // Always the incremental walk, never the backfill: this path is a narrow
+  // webhook-driven refresh and deliberately writes no sync state, so it must
+  // not touch the backfill cursors the full sync owns. One page only — a
+  // webhook fires because one PR just changed, and the cutoff keeps even
+  // that page small.
+  const page = await fetchPullRequests(octokit, repo.owner, repo.name, {
+    mode: "incremental",
+    since: repo.lastSyncedAt ?? EPOCH,
+    after: null,
+  });
+  await upsertPullRequests(repo.id, page.snapshots);
   return { prOnly: true };
 }
 
@@ -152,32 +195,85 @@ async function processFullSync(job: Job<RepoSyncJobData>) {
     return { reachedEnd: false };
   }
 
-  // PR-derived branch spines + branch HEADs + tags + the live PR snapshot
-  // are cheap enough to refetch in full each run; the unique
-  // (repo_id, sha, type, branch) constraint makes re-inserts a no-op, and PR
-  // rows are a full upsert by (repo_id, number) below.
-  const [prResult, refEvents, tagEvents, prSnapshots, issueSnapshots] = await Promise.all([
-    fetchPRBranches(octokit, repo.owner, repo.name),
+  // Branch HEADs, tags and issues are each a single bounded page, cheap
+  // enough to refetch in full every run; the unique
+  // (repo_id, sha, type, branch) constraint makes re-inserts a no-op.
+  const [refEvents, tagEvents, issueSnapshots] = await Promise.all([
     fetchBranchRefs(octokit, repo.owner, repo.name),
     fetchTags(octokit, repo.owner, repo.name),
-    fetchPullRequests(octokit, repo.owner, repo.name),
     fetchIssues(octokit, repo.owner, repo.name),
   ]);
-  const sinceMs = previousSyncedAt?.getTime() ?? 0;
-  const newPrEvents = prResult.events.filter((e) => e.timestamp.getTime() > sinceMs);
 
-  await insertEvents(repo.id, newPrEvents);
+  const sinceMs = previousSyncedAt?.getTime() ?? 0;
+
+  // --- Branch spines. Oldest-first until the repo's whole PR history has
+  // been walked once, then newest-updated-first stopping at the first
+  // unchanged PR. This is the sync's dominant cost (each page carries a
+  // commit sample per PR), and the reason it's a walk rather than the old
+  // fixed first-50 refetch: the fixed version re-fetched the same 50 PRs on
+  // every tick regardless of whether anything had moved.
+  let prBackfillCursor = repo.prBackfillCursor;
+  let prBackfillDone = repo.prBackfillDone;
+  let prBudget = prBackfillDone ? MAX_PR_INCREMENTAL_PAGES : MAX_PR_PAGES_PER_RUN;
+  let prWalk = prWalkStart(prBackfillDone, prBackfillCursor, previousSyncedAt);
+
+  for (;;) {
+    const page = await fetchPRBranches(octokit, repo.owner, repo.name, prWalk);
+    prBudget--;
+
+    // Merge events are immutable history, so only genuinely new ones are
+    // worth inserting; branch spines re-upsert regardless, since an open
+    // branch's commit count and significance move under it.
+    const newPrEvents = page.events.filter((e) => e.timestamp.getTime() > sinceMs);
+    await insertEvents(repo.id, newPrEvents);
+    trackActivity(newPrEvents);
+    await upsertBranches(repo.id, page.branches);
+
+    if (prWalk.mode === "backfill") {
+      prBackfillCursor = page.endCursor;
+      if (!page.hasNextPage) prBackfillDone = true;
+      // Persisted per page so a crash resumes here rather than restarting
+      // the whole walk — same reasoning as lastSyncedCursor above.
+      await prisma.repo.update({
+        where: { id: repo.id },
+        data: { prBackfillCursor, prBackfillDone },
+      });
+    }
+
+    if (!shouldContinue(page, prBudget)) break;
+    prWalk = { ...prWalk, after: page.endCursor };
+  }
+
+  // --- PR snapshots. Same walk, its own cursor: including CLOSED makes this
+  // a different result set, and a shared cursor across the two would desync
+  // across resumed runs.
+  let prSnapshotCursor = repo.prSnapshotCursor;
+  let prSnapshotBackfillDone = repo.prSnapshotBackfillDone;
+  let snapBudget = prSnapshotBackfillDone ? MAX_PR_INCREMENTAL_PAGES : MAX_PR_PAGES_PER_RUN;
+  let snapWalk = prWalkStart(prSnapshotBackfillDone, prSnapshotCursor, previousSyncedAt);
+
+  for (;;) {
+    const page = await fetchPullRequests(octokit, repo.owner, repo.name, snapWalk);
+    snapBudget--;
+    await upsertPullRequests(repo.id, page.snapshots);
+
+    if (snapWalk.mode === "backfill") {
+      prSnapshotCursor = page.endCursor;
+      if (!page.hasNextPage) prSnapshotBackfillDone = true;
+      await prisma.repo.update({
+        where: { id: repo.id },
+        data: { prSnapshotCursor, prSnapshotBackfillDone },
+      });
+    }
+
+    if (!shouldContinue(page, snapBudget)) break;
+    snapWalk = { ...snapWalk, after: page.endCursor };
+  }
+
   await insertEvents(repo.id, refEvents);
   await insertEvents(repo.id, tagEvents);
-  trackActivity(newPrEvents);
   trackActivity(refEvents);
   trackActivity(tagEvents);
-  // Branch spines re-upsert in full each run (cheap, and keeps is_major
-  // correct if a branch crosses the threshold on a later merge).
-  await upsertBranches(repo.id, prResult.branches);
-  // Open/closed/merged PR snapshot — feeds the dashboard's "needs attention"
-  // and "open PRs" views, independent of the Event/Branch pipeline above.
-  await upsertPullRequests(repo.id, prSnapshots);
   // Issue snapshot — Phase 4 (roadmap), its own repo-level tab, not folded
   // into the cross-repo Tracker dashboard.
   await upsertIssues(repo.id, issueSnapshots);

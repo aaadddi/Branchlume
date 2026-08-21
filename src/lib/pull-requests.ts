@@ -28,6 +28,8 @@ export async function upsertPullRequests(repoId: string, prs: PullRequestSnapsho
           reviewDecision: pr.reviewDecision,
           labels: pr.labels,
           checkStatus: pr.checkStatus,
+          mergedByLogin: pr.mergedByLogin,
+          reviewers: pr.reviewers,
         },
         update: {
           title: pr.title,
@@ -46,6 +48,8 @@ export async function upsertPullRequests(repoId: string, prs: PullRequestSnapsho
           reviewDecision: pr.reviewDecision,
           labels: pr.labels,
           checkStatus: pr.checkStatus,
+          mergedByLogin: pr.mergedByLogin,
+          reviewers: pr.reviewers,
           syncedAt: new Date(),
         },
       })

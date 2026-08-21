@@ -74,6 +74,9 @@ export async function upsertBranches(repoId: string, branches: BranchSpine[]) {
     branches.map((b) => {
       const significanceScore = computeSignificanceScore(b, now);
       const colorIndex = colorIndexForBranch(b.name);
+      // Materialized so the timeline can order and paginate on it — see the
+      // column's comment in schema.prisma.
+      const lastActivityAt = b.mergedAt ?? b.createdAt;
       return prisma.branch.upsert({
         where: { repoId_name: { repoId, name: b.name } },
         create: {
@@ -86,6 +89,8 @@ export async function upsertBranches(repoId: string, branches: BranchSpine[]) {
           mergedAt: b.mergedAt,
           commitCount: b.commitCount,
           uniqueAuthors: b.uniqueAuthors,
+          contributorLogins: b.contributorLogins,
+          lastActivityAt,
           significanceScore,
           colorIndex,
         },
@@ -97,6 +102,8 @@ export async function upsertBranches(repoId: string, branches: BranchSpine[]) {
           mergedAt: b.mergedAt,
           commitCount: b.commitCount,
           uniqueAuthors: b.uniqueAuthors,
+          contributorLogins: b.contributorLogins,
+          lastActivityAt,
           significanceScore,
           colorIndex,
         },

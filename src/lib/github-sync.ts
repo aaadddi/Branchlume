@@ -197,10 +197,12 @@ export async function fetchCommitHistoryPage(
 type PullRequestsPage = {
   repository: {
     pullRequests: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
       nodes: Array<{
         number: number;
         title: string;
         createdAt: string;
+        updatedAt: string;
         mergedAt: string | null;
         headRefName: string;
         headRefOid: string | null;
@@ -236,40 +238,97 @@ export type BranchSpine = {
   mergedAt: Date | null;
   commitCount: number;
   uniqueAuthors: number;
+  contributorLogins: string[];
 };
 
 // Commit author identities are sampled from at most this many commits per PR
 // (via the same `commits` connection used for totalCount) to keep payload
 // size bounded — unique_authors is an approximation for PRs bigger than this.
-const AUTHOR_SAMPLE_SIZE = 100;
+//
+// Was 100, which dominated the cost of every sync: 50 PRs x 100 commit nodes
+// re-fetched on every tick (~144 ticks/day on the 10-minute activity tier)
+// to produce one integer per branch. 25 is ample for both consumers —
+// UNIQUE_AUTHORS_CAP in branches.ts saturates the significance score at 5
+// authors, and the timeline's avatar stack shows ~4 faces before "+N".
+const AUTHOR_SAMPLE_SIZE = 25;
+
+/** One page of the PR walk, plus where to resume. */
+export type PRBranchPage = {
+  events: NormalizedEvent[];
+  branches: BranchSpine[];
+  endCursor: string | null;
+  hasNextPage: boolean;
+  /** True when an incremental walk hit a PR at/older than `since` — everything beyond it is unchanged. */
+  stoppedAtCutoff: boolean;
+};
+
+/** How to walk the PR connection: once through all of history, or only over what changed. */
+export type PRWalkOptions =
+  /**
+   * One-time full history walk, oldest-first. CREATED_AT ASC specifically:
+   * creation dates are immutable, so a PR updated mid-walk can't reshuffle
+   * the ordering and cause the cursor to skip rows — which UPDATED_AT
+   * ordering would, and which is exactly the kind of silent hole that makes
+   * a chronological timeline lie about gaps in its history.
+   */
+  | { mode: "backfill"; after: string | null }
+  /**
+   * Steady state. UPDATED_AT DESC and stop at the first PR not touched since
+   * the last sync: anything that changed necessarily sorts above that
+   * cutoff, so everything past it is already current. This is what makes a
+   * paginated sync *cheaper* than the old fixed first-50 fetch — a quiet
+   * repo now stops on page one instead of hauling the same 50 PRs (and
+   * their commit samples) every single tick.
+   *
+   * `after` lets the caller keep paginating when a whole page came back
+   * changed (a quiet repo on a 7-day tier can wake up to more than one
+   * page of activity). Updated-at ordering can shift under a walk if a PR
+   * is touched mid-pagination, but the cutoff is the *previous* sync's
+   * timestamp, so anything missed is still newer than it and gets picked
+   * up on the next tick rather than lost.
+   */
+  | { mode: "incremental"; since: Date; after: string | null };
 
 /**
- * Open and merged PRs, newest-first — the source for both merge events
- * (open PRs produce none, only ever from the `mergedAt` subset below) and
- * every branch lane the timeline draws (both, since an unmerged branch is
- * still a real lane — see BranchSpine). Caller filters events by `since`
- * client-side. Closed-without-merging PRs are deliberately excluded: no
- * meaningful diverge/rejoin shape to draw for a branch that never landed.
+ * One page of open+merged PRs — the source for both merge events (open PRs
+ * produce none, only ever from the `mergedAt` subset below) and every branch
+ * the timeline draws (both, since an unmerged branch is still real, just one
+ * still growing toward "now"). Closed-without-merging PRs are deliberately
+ * excluded: no meaningful diverge/rejoin shape for a branch that never landed.
+ *
+ * Page ordering and the stop condition come from `walk` — see PRWalkOptions.
+ * The caller drives pagination (sync-worker.ts) because how far to keep
+ * going is its decision: a per-run page budget during backfill, or "until
+ * nothing has changed" in steady state.
  */
 export async function fetchPRBranches(
   octokit: Octokit,
   owner: string,
   name: string,
+  walk: PRWalkOptions,
   pageSize = 50
-): Promise<{ events: NormalizedEvent[]; branches: BranchSpine[] }> {
+): Promise<PRBranchPage> {
   const page: PullRequestsPage = await octokit.graphql(
     /* GraphQL */ `
-      query ($owner: String!, $name: String!, $pageSize: Int!, $authorSampleSize: Int!) {
+      query (
+        $owner: String!
+        $name: String!
+        $pageSize: Int!
+        $authorSampleSize: Int!
+        $after: String
+        $order: IssueOrder!
+      ) {
         repository(owner: $owner, name: $name) {
-          pullRequests(
-            states: [OPEN, MERGED]
-            first: $pageSize
-            orderBy: { field: UPDATED_AT, direction: DESC }
-          ) {
+          pullRequests(states: [OPEN, MERGED], first: $pageSize, after: $after, orderBy: $order) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               number
               title
               createdAt
+              updatedAt
               mergedAt
               headRefName
               headRefOid
@@ -299,10 +358,35 @@ export async function fetchPRBranches(
         }
       }
     `,
-    { owner, name, pageSize, authorSampleSize: AUTHOR_SAMPLE_SIZE }
+    {
+      owner,
+      name,
+      pageSize,
+      authorSampleSize: AUTHOR_SAMPLE_SIZE,
+      after: walk.after,
+      order:
+        walk.mode === "backfill"
+          ? { field: "CREATED_AT", direction: "ASC" }
+          : { field: "UPDATED_AT", direction: "DESC" },
+    }
   );
 
-  const prs = page.repository.pullRequests.nodes;
+  const { pageInfo, nodes } = page.repository.pullRequests;
+
+  // Incremental walks are ordered newest-updated-first, so the first
+  // untouched PR means every one after it is untouched too — drop the tail
+  // and tell the caller to stop paginating.
+  let stoppedAtCutoff = false;
+  let prs = nodes;
+  if (walk.mode === "incremental") {
+    const cutoff = walk.since.getTime();
+    const firstStale = nodes.findIndex((pr) => new Date(pr.updatedAt).getTime() <= cutoff);
+    if (firstStale !== -1) {
+      prs = nodes.slice(0, firstStale);
+      stoppedAtCutoff = true;
+    }
+  }
+
   const merged = prs.filter((pr) => pr.mergedAt);
 
   const events: NormalizedEvent[] = merged.map((pr) => ({
@@ -329,6 +413,13 @@ export async function fetchPRBranches(
     const authorIds = new Set(
       pr.commits.nodes.map((n) => n.commit.author?.user?.login ?? n.commit.author?.email ?? "unknown")
     );
+    // Logins only, and deliberately a subset of authorIds above: a commit
+    // authored by an email with no linked GitHub account is a real
+    // contributor (so it counts toward uniqueAuthors) but has no account to
+    // pull an avatar from, so there's nothing for the timeline to render.
+    const contributorLogins = [
+      ...new Set(pr.commits.nodes.map((n) => n.commit.author?.user?.login).filter((l): l is string => !!l)),
+    ];
     return {
       name: pr.headRefName,
       baseSha: pr.baseRefOid,
@@ -341,10 +432,17 @@ export async function fetchPRBranches(
       mergedAt: pr.mergedAt ? new Date(pr.mergedAt) : null,
       commitCount: pr.commits.totalCount,
       uniqueAuthors: authorIds.size,
+      contributorLogins,
     };
   });
 
-  return { events, branches };
+  return {
+    events,
+    branches,
+    endCursor: pageInfo.endCursor,
+    hasNextPage: pageInfo.hasNextPage,
+    stoppedAtCutoff,
+  };
 }
 
 export type PullRequestSnapshot = {
@@ -366,11 +464,14 @@ export type PullRequestSnapshot = {
   reviewDecision: string | null;
   labels: string[];
   checkStatus: "success" | "failure" | "pending" | null;
+  mergedByLogin: string | null;
+  reviewers: string[];
 };
 
 type PullRequestSnapshotPage = {
   repository: {
     pullRequests: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
       nodes: Array<{
         number: number;
         title: string;
@@ -389,6 +490,8 @@ type PullRequestSnapshotPage = {
         comments: { totalCount: number };
         reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
         labels: { nodes: Array<{ name: string }> };
+        mergedBy: { login: string } | null;
+        latestReviews: { nodes: Array<{ author: { login: string } | null }> };
         commits: {
           nodes: Array<{
             commit: {
@@ -409,27 +512,39 @@ const CHECK_STATE_MAP: Record<string, "success" | "failure" | "pending"> = {
   EXPECTED: "pending",
 };
 
+/** One page of PR snapshots, plus where to resume. See PRBranchPage. */
+export type PullRequestSnapshotPageResult = {
+  snapshots: PullRequestSnapshot[];
+  endCursor: string | null;
+  hasNextPage: boolean;
+  stoppedAtCutoff: boolean;
+};
+
 /**
- * The most recently updated PRs regardless of state (open/closed/merged),
- * with review + CI status — the data the dashboard's "needs attention" and
- * "open PRs" views run on. A single page (newest by updated_at) rather than
- * a full pagination walk: recency is exactly what those views care about.
+ * PRs regardless of state (open/closed/merged), with review + CI status —
+ * the data the dashboard's "needs attention" and "open PRs" views run on,
+ * and the per-branch stats (changed files, labels, reviewers) the timeline
+ * cards render.
+ *
+ * Walked the same way as fetchPRBranches — see PRWalkOptions — but over its
+ * own cursor, since including CLOSED makes this a different result set.
  */
 export async function fetchPullRequests(
   octokit: Octokit,
   owner: string,
   name: string,
+  walk: PRWalkOptions,
   pageSize = 50
-): Promise<PullRequestSnapshot[]> {
+): Promise<PullRequestSnapshotPageResult> {
   const page: PullRequestSnapshotPage = await octokit.graphql(
     /* GraphQL */ `
-      query ($owner: String!, $name: String!, $pageSize: Int!) {
+      query ($owner: String!, $name: String!, $pageSize: Int!, $after: String, $order: IssueOrder!) {
         repository(owner: $owner, name: $name) {
-          pullRequests(
-            states: [OPEN, MERGED, CLOSED]
-            first: $pageSize
-            orderBy: { field: UPDATED_AT, direction: DESC }
-          ) {
+          pullRequests(states: [OPEN, MERGED, CLOSED], first: $pageSize, after: $after, orderBy: $order) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               number
               title
@@ -456,6 +571,16 @@ export async function fetchPullRequests(
                   name
                 }
               }
+              mergedBy {
+                login
+              }
+              latestReviews(first: 10) {
+                nodes {
+                  author {
+                    login
+                  }
+                }
+              }
               commits(last: 1) {
                 nodes {
                   commit {
@@ -470,10 +595,32 @@ export async function fetchPullRequests(
         }
       }
     `,
-    { owner, name, pageSize }
+    {
+      owner,
+      name,
+      pageSize,
+      after: walk.after,
+      order:
+        walk.mode === "backfill"
+          ? { field: "CREATED_AT", direction: "ASC" }
+          : { field: "UPDATED_AT", direction: "DESC" },
+    }
   );
 
-  return page.repository.pullRequests.nodes.map((pr) => {
+  const { pageInfo, nodes } = page.repository.pullRequests;
+
+  let stoppedAtCutoff = false;
+  let prs = nodes;
+  if (walk.mode === "incremental") {
+    const cutoff = walk.since.getTime();
+    const firstStale = nodes.findIndex((pr) => new Date(pr.updatedAt).getTime() <= cutoff);
+    if (firstStale !== -1) {
+      prs = nodes.slice(0, firstStale);
+      stoppedAtCutoff = true;
+    }
+  }
+
+  const snapshots = prs.map((pr) => {
     const rollupState = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null;
     return {
       number: pr.number,
@@ -494,8 +641,14 @@ export async function fetchPullRequests(
       reviewDecision: pr.reviewDecision,
       labels: pr.labels.nodes.map((l) => l.name),
       checkStatus: rollupState ? CHECK_STATE_MAP[rollupState] : null,
+      mergedByLogin: pr.mergedBy?.login ?? null,
+      reviewers: [
+        ...new Set(pr.latestReviews.nodes.map((r) => r.author?.login).filter((l): l is string => !!l)),
+      ],
     };
   });
+
+  return { snapshots, endCursor: pageInfo.endCursor, hasNextPage: pageInfo.hasNextPage, stoppedAtCutoff };
 }
 
 export type IssueSnapshot = {
