@@ -71,23 +71,27 @@ export function LlmKeyPanel({
           </span>
         </div>
 
+        {/* What you can use, then what you can't — rather than METERED_KINDS
+            order, which interleaves the two and makes the plan unscannable. */}
         <dl className="mt-4 grid gap-x-6 gap-y-2 border-t border-border pt-4 text-sm sm:grid-cols-2">
-          {usage.map(({ kind, used, limit }) => (
-            <div key={kind} className="flex items-baseline justify-between gap-3">
-              <dt className="text-muted">{KIND_LABELS[kind]}</dt>
-              <dd className="tabular-nums text-xs">
-                {limit === null ? (
-                  <span style={{ color: "var(--success)" }}>Unlimited</span>
-                ) : limit === 0 ? (
-                  <span className="text-muted-faint">Pro only</span>
-                ) : (
-                  <span style={{ color: used >= limit ? "var(--danger)" : "var(--muted)" }}>
-                    {used} / {limit} this month
-                  </span>
-                )}
-              </dd>
-            </div>
-          ))}
+          {[...usage]
+            .sort((a, b) => Number(a.limit === 0) - Number(b.limit === 0))
+            .map(({ kind, used, limit }) => (
+              <div key={kind} className="flex items-baseline justify-between gap-3">
+                <dt className={limit === 0 ? "text-muted-faint" : "text-muted"}>{KIND_LABELS[kind]}</dt>
+                <dd className="tabular-nums text-xs">
+                  {limit === null ? (
+                    <span style={{ color: "var(--success)" }}>Unlimited</span>
+                  ) : limit === 0 ? (
+                    <span className="text-muted-faint">Pro only</span>
+                  ) : (
+                    <span style={{ color: used >= limit ? "var(--danger)" : "var(--muted)" }}>
+                      {used} / {limit} this month
+                    </span>
+                  )}
+                </dd>
+              </div>
+            ))}
         </dl>
       </section>
 
