@@ -371,6 +371,10 @@ enum InsightKind {
   // with no Digest row: a Digest is a *window* of history, and a branch is a
   // bounded unit of work rather than a recency question.
   branch_story
+  // One commit explained (AI-FEATURES.md feature 7): what it changed, why, and
+  // how far it reaches. subjectType "commit", subjectKey the sha — which is
+  // immutable, so unlike every other kind this one never needs invalidating.
+  commit_explain
 }
 
 // One stored LLM output. Deliberately generic over what it describes

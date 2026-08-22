@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { COMMITS_PAGE_SIZE } from "@/lib/timeline-rows";
 import type { ChipTotal } from "@/lib/change-chips";
+import { CommitDrawer } from "./commit-drawer";
 
 /** One commit's chips + total lines changed — see /api/repos/[id]/commits/chips. */
 type CommitMeta = { chips: ChipTotal[]; additions: number; deletions: number };
@@ -102,6 +103,13 @@ export function CommitsPanel({
   const [loading, setLoading] = useState(selectedBranch !== null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  /** The commit whose drawer is open, or null. Holds the row's own data so the drawer's header renders instantly. */
+  const [openCommit, setOpenCommit] = useState<{
+    sha: string;
+    message: string;
+    author: string | null;
+    timestamp: string | null;
+  } | null>(null);
 
   // Feature-branch commits were never part of the bulk sync (only the default
   // branch's history is), so they're fetched on selection. The route caches
@@ -223,6 +231,7 @@ export function CommitsPanel({
   }, [repoId, visibleShas]);
 
   return (
+    <>
     <section className="flex flex-col rounded-2xl border border-border bg-surface p-4 shadow-card">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
         <div className="flex flex-wrap items-baseline gap-2">
@@ -276,9 +285,21 @@ export function CommitsPanel({
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs text-foreground" title={c.message}>
+                    {/* Only the message line opens the drawer — the sha link
+                        below it still goes to GitHub, and wrapping the whole
+                        row would have swallowed it. */}
+                    <button
+                      type="button"
+                      disabled={!c.sha}
+                      onClick={() => {
+                        const sha = c.sha;
+                        if (sha) setOpenCommit({ sha, message: c.message, author: c.author, timestamp: c.timestamp });
+                      }}
+                      title={c.message}
+                      className="block w-full truncate text-left text-xs text-foreground enabled:hover:text-accent-ink dark:enabled:hover:text-accent"
+                    >
                       {c.message}
-                    </p>
+                    </button>
                     {/* Chips and lines-changed sit right after the sha on
                         this same line, not on a row of their own — every
                         chip is shown in full (no "+N" cutoff), so this line
@@ -355,5 +376,19 @@ export function CommitsPanel({
         </>
       )}
     </section>
+
+      {openCommit && (
+        <CommitDrawer
+          repoId={repoId}
+          owner={owner}
+          repoName={repoName}
+          sha={openCommit.sha}
+          message={openCommit.message}
+          author={openCommit.author}
+          timestamp={openCommit.timestamp}
+          onClose={() => setOpenCommit(null)}
+        />
+      )}
+    </>
   );
 }

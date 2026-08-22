@@ -183,7 +183,8 @@ export type InsightJobData =
       windowEnd: string;
     }
   | { kind: "branch"; repoId: string; userId: string | null; branch: string }
-  | { kind: "story"; repoId: string; userId: string | null; branch: string };
+  | { kind: "story"; repoId: string; userId: string | null; branch: string }
+  | { kind: "explain"; repoId: string; userId: string | null; sha: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -301,6 +302,20 @@ export async function insightJobState(jobId: string): Promise<"pending" | "faile
   if (state === "completed") return null;
   return "pending";
 }
+
+/**
+ * A commit is immutable, so its job id needs no version component — the same
+ * sha is always the same work, and repeated clicks collapse onto one job.
+ */
+export async function enqueueCommitExplanation(
+  repoId: string,
+  sha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(commitExplainJobId(repoId, sha), { kind: "explain", repoId, userId, sha });
+}
+
+export const commitExplainJobId = (repoId: string, sha: string) => `${repoId}-explain-${sha}`;
 
 export async function enqueueBranchDigest(
   repoId: string,

@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma.ts";
 import { INSIGHT_QUEUE, type InsightJobData } from "../lib/queue.ts";
 import { generateDigestForWindow, generateBranchDigest, DigestError } from "../lib/digest.ts";
 import { generateBranchStory } from "../lib/branch-story.ts";
+import { generateCommitExplanation } from "../lib/commit-explain.ts";
 import { InsightError } from "../lib/insights.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
@@ -20,9 +21,11 @@ async function processInsight(job: Job<InsightJobData>) {
   // Stories have no status row to mark, so they short-circuit the digest
   // error handling below entirely — a failed job is visible through the queue,
   // which is also how the UI learns it is still generating.
-  if (job.data.kind === "story") {
+  if (job.data.kind === "story" || job.data.kind === "explain") {
     try {
-      return await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId);
+      return job.data.kind === "story"
+        ? await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId)
+        : await generateCommitExplanation(job.data.repoId, job.data.sha, job.data.userId);
     } catch (err) {
       if (err instanceof InsightError) throw new UnrecoverableError((err as Error).message);
       throw err;
