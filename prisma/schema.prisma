@@ -286,11 +286,50 @@ model PullRequest {
   // reviewDecision, which is the single rolled-up verdict and says nothing
   // about who reached it.
   reviewers      String[]     @default([]) @map("reviewers")
+  // The PR description, truncated at ingest (PR_BODY_LIMIT in github-sync.ts).
+  // Synced specifically for Branch Story: the description is where the author
+  // states intent, which is the one thing a diff can never show. Truncated
+  // rather than stored whole because a PR template can run to thousands of
+  // characters of checklists that say nothing.
+  body           String?
   syncedAt       DateTime     @default(now()) @map("synced_at")
+
+  reviews PullRequestReview[]
 
   @@unique([repoId, number])
   @@index([repoId, state])
   @@map("pull_requests")
+}
+
+// What reviewers actually said, one row per reviewer's most recent review
+// (GitHub's latestReviews). Distinct from PullRequest.reviewers, which is just
+// the logins, and from reviewDecision, which is the single rolled-up verdict:
+// neither carries the text, and the text is the point — "approved but the retry
+// path worries me" is a fact about the branch that exists nowhere else.
+//
+// Its own table rather than a Json column on PullRequest, even though it is
+// always read alongside its PR: review bodies are a search target for the
+// planned "why did this change happen" and repo-search features
+// (AI-FEATURES.md), and those want a real text column to index, not a JSON path.
+//
+// Refreshed in full per PR on every sync, same mutable-snapshot approach as
+// PullRequest itself — deleted and re-inserted rather than diffed, because a
+// review can be dismissed and there is no stable id worth tracking for that.
+model PullRequestReview {
+  id            String      @id @default(uuid())
+  pullRequestId String      @map("pull_request_id")
+  pullRequest   PullRequest @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  authorLogin   String?     @map("author_login")
+  // GitHub's own review state: APPROVED | CHANGES_REQUESTED | COMMENTED |
+  // DISMISSED | PENDING. Stored as-is, never branched on — same reasoning as
+  // GithubAppInstallation.accountType.
+  state         String
+  // Truncated at ingest, like PullRequest.body.
+  body          String?
+  submittedAt   DateTime?   @map("submitted_at")
+
+  @@index([pullRequestId])
+  @@map("pull_request_reviews")
 }
 
 enum IssueState {
