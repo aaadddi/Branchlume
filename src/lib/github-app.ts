@@ -192,6 +192,75 @@ export async function upsertInstallationRecord(installation: {
       suspendedAt: null,
     },
   });
+  // Folded in rather than left to each caller: "registered the installation
+  // but never attached its repos" is precisely the state that silently drops
+  // every webhook (github-webhooks.ts gates both handlers on
+  // repo.installationId) while the registry table looks perfectly healthy.
+  // Both callers reaching this the same way is the point.
+  await attachInstallationRepos(installationId);
+}
+
+/** Every repo full_name this installation was actually granted, read with the installation's own token — the authoritative list of what it covers. */
+async function listReposForInstallation(installationId: string): Promise<string[]> {
+  const octokit = new Octokit({ auth: await getInstallationToken(installationId) });
+  const fullNames: string[] = [];
+  // Same envelope note as listInstallationRepos above — the paginate plugin
+  // unwraps `{repositories: [...]}`, so each response.data is the flat array.
+  for await (const response of octokit.paginate.iterator(octokit.rest.apps.listReposAccessibleToInstallation, {
+    per_page: 100,
+  })) {
+    fullNames.push(...response.data.map((r) => r.full_name));
+  }
+  return fullNames;
+}
+
+/**
+ * Re-links every known Repo row this installation covers back to it — the
+ * inverse of releaseInstallation, and the reason reinstalling actually heals
+ * anything. An uninstall or suspend nulls installationId across every repo it
+ * touched; without this, nothing ever puts it back, since the only other
+ * writer is addRepoForUser, which fires only when a repo is added *through*
+ * the installation browser. A repo added any other way, or orphaned by an
+ * earlier uninstall, stays null forever and every webhook for it is dropped.
+ *
+ * Repos pointing at a *different* id get re-pointed rather than skipped: a
+ * reinstall issues a brand-new installation id, so a stale one left behind by
+ * a missed uninstall delivery is exactly what needs replacing. Safe because a
+ * repo's owner account can only ever have one installation on it.
+ *
+ * Deliberately scoped to what GitHub reports this installation covers, never
+ * the whole account — an installation can be granted "selected repositories,"
+ * and pointing a repo at one that excludes it would hand resolveSyncToken a
+ * token that 404s on every call with no fallback (see its doc comment). A
+ * null installationId is a strictly better state than a wrong one.
+ */
+export async function attachInstallationRepos(installationId: string): Promise<number> {
+  const covered = new Set(await listReposForInstallation(installationId));
+  if (covered.size === 0) return 0;
+
+  // Two bounded queries rather than an updateMany per repo: an installation
+  // may cover hundreds of repos, of which we typically track a handful.
+  const owners = [...new Set([...covered].map((fullName) => fullName.split("/")[0]))];
+  const known = await prisma.repo.findMany({
+    where: { owner: { in: owners } },
+    select: { id: true, owner: true, name: true, installationId: true },
+  });
+
+  const toAttach = known.filter(
+    (r) => covered.has(`${r.owner}/${r.name}`) && r.installationId !== installationId
+  );
+  if (toAttach.length === 0) return 0;
+
+  await prisma.repo.updateMany({
+    where: { id: { in: toAttach.map((r) => r.id) } },
+    data: { installationId },
+  });
+  return toAttach.length;
+}
+
+/** The direct inverse of releaseRepo, for when an installation's repo selection grows. */
+export async function attachRepo(owner: string, name: string, installationId: string) {
+  await prisma.repo.updateMany({ where: { owner, name }, data: { installationId } });
 }
 
 /** installationId no longer resolves to a usable token — fall back instead of failing every sync forever. Exported for lib/github-webhooks.ts's uninstall/suspend/repo-removal handlers. */
