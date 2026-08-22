@@ -47,7 +47,7 @@ export default async function ContributorsPage({ params }: PageProps<"/repos/[id
     .sort((a, b) => b.commitCount - a.commitCount);
 
   return (
-    <RepoShell repo={repo} status={status} topBranches={topBranches} activeTab="contributors">
+    <RepoShell repo={repo} status={status} lastSyncError={repo.lastSyncError} topBranches={topBranches} activeTab="contributors">
       <div className="mx-auto max-w-[900px] px-4 py-8 sm:px-6 md:px-8">
         {contributors.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-surface p-8 text-center text-sm text-muted">

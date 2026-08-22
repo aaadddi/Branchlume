@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { getInstallationUrl, isGithubAppConfigured } from "@/lib/github-app";
+import { getInstallationUrl, getUserAuthorizationUrl, isGithubAppConfigured } from "@/lib/github-app";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 export default async function Settings() {
@@ -12,7 +13,27 @@ export default async function Settings() {
   const connection = appConfigured
     ? await prisma.githubAppUserAuth.findUnique({ where: { userId: session.user.id } })
     : null;
-  const installUrl = appConfigured ? await getInstallationUrl() : null;
+  // Two different GitHub URLs behind what looks like one button — see
+  // getUserAuthorizationUrl's doc comment in lib/github-app.ts. Connected
+  // already -> getInstallationUrl, GitHub's own installation-management
+  // settings page, correct for "add/remove repos". Not connected yet ->
+  // the OAuth authorize URL, which is the one guaranteed to redirect back
+  // here instead of stranding the user on GitHub's site.
+  //
+  // No `request` object in a Server Component, so the origin comes from
+  // next/headers instead — same per-request `host` header auth.ts's
+  // trustHost comment already relies on, safe for the same reason (only
+  // ever reached through the platform's own proxy).
+  let actionUrl: string | null = null;
+  if (appConfigured) {
+    if (connection) {
+      actionUrl = await getInstallationUrl();
+    } else {
+      const h = await headers();
+      const origin = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}`;
+      actionUrl = await getUserAuthorizationUrl(new URL("/api/github/installations/callback", origin).toString());
+    }
+  }
 
   return (
     <div className="mx-auto w-full max-w-2xl p-6 sm:p-10">
@@ -51,7 +72,7 @@ export default async function Settings() {
               </span>
             )}
             <a
-              href={installUrl!}
+              href={actionUrl!}
               className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-ink"
             >
               {connection ? "Manage installation" : "Connect private repos"}

@@ -61,7 +61,7 @@ export default async function ChangelogPage({ params }: PageProps<"/repos/[id]/c
   const groups = groupByRelease(entries, tags);
 
   return (
-    <RepoShell repo={repo} status={status} topBranches={topBranches} activeTab="changelog">
+    <RepoShell repo={repo} status={status} lastSyncError={repo.lastSyncError} topBranches={topBranches} activeTab="changelog">
       <div className="mx-auto max-w-[900px] px-4 py-8 sm:px-6 md:px-8">
         {groups.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-surface p-8 text-center text-sm text-muted">

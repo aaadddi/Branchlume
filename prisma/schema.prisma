@@ -9,46 +9,66 @@ datasource db {
 }
 
 model Repo {
-  id               String    @id @default(uuid())
-  owner            String
-  name             String
-  isPrivate        Boolean   @default(false) @map("is_private")
+  id                     String    @id @default(uuid())
+  owner                  String
+  name                   String
+  isPrivate              Boolean   @default(false) @map("is_private")
   // Set when this repo was added via a GitHub App installation (required for
   // any private repo) — resolveSyncToken() prefers exchanging this for an
   // installation token over a per-user OAuth token. Nulled by the webhook
   // handler if the installation is removed/suspended, so sync falls back
   // instead of failing forever against a dead installation.
-  installationId   String?   @map("installation_id")
-  lastSyncedCursor String?   @map("last_synced_cursor")
-  lastSyncedAt     DateTime? @map("last_synced_at")
+  installationId         String?   @map("installation_id")
+  lastSyncedCursor       String?   @map("last_synced_cursor")
+  lastSyncedAt           DateTime? @map("last_synced_at")
+  // Progress of the one-time full PR history walk, separate from
+  // lastSyncedCursor (which tracks the commit-history walk). Ordered by
+  // CREATED_AT ASC rather than UPDATED_AT so the cursor can't drift: a PR
+  // touched mid-backfill would reshuffle an updated-at ordering and skip
+  // rows, while creation dates never move. Once done, every later sync uses
+  // the cheap early-terminating updated-at walk instead (see github-sync.ts).
+  //
+  // Two independent cursors because the two walks cover different result
+  // sets — branch spines are OPEN+MERGED only (a PR closed without merging
+  // has no diverge/rejoin shape), while the PR snapshot includes CLOSED. One
+  // shared cursor across two different filters would desync across resumed
+  // runs and silently skip rows.
+  //
+  // All four default to "not started" for already-synced repos on purpose:
+  // they currently hold only a ragged 50-PR slice, so the next sync
+  // backfilling them in full is the intended migration path, not an accident.
+  prBackfillCursor       String?   @map("pr_backfill_cursor")
+  prBackfillDone         Boolean   @default(false) @map("pr_backfill_done")
+  prSnapshotCursor       String?   @map("pr_snapshot_cursor")
+  prSnapshotBackfillDone Boolean   @default(false) @map("pr_snapshot_backfill_done")
   // Set when a sync job terminally fails (all retries exhausted, or an
   // UnrecoverableError like "no usable token"); cleared on the next
   // successful sync. repoSyncStatus() compares this against lastSyncedAt to
   // decide whether the most recent attempt was actually a failure — a repo
   // that synced fine yesterday and failed an hour ago should read "failed",
   // not "synced".
-  lastSyncError    String?   @map("last_sync_error")
-  lastSyncFailedAt DateTime? @map("last_sync_failed_at")
+  lastSyncError          String?   @map("last_sync_error")
+  lastSyncFailedAt       DateTime? @map("last_sync_failed_at")
   // Timestamp of the most recent real event (commit/merge/PR-merge) a sync
   // has ever seen — distinct from lastSyncedAt, which advances on every poll
   // regardless of whether anything new was found. Drives the resync
   // scheduler's activity tiering (see lib/resync-schedule.ts): a repo with
   // recent activity gets polled far more often than one that's gone quiet.
-  lastActivityAt   DateTime? @map("last_activity_at")
-  createdAt        DateTime  @default(now()) @map("created_at")
+  lastActivityAt         DateTime? @map("last_activity_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
   // Admin-curated only — controls homepage visibility, unrelated to
   // per-user access (RepoAccess). Toggled by hand for now.
-  featured         Boolean   @default(false)
+  featured               Boolean   @default(false)
   // Set via the Manage Repos page — an archived repo is excluded from the
   // resync scanner and rejects manual/webhook-triggered sync attempts
   // (see triggerManualSync), but its already-synced data and RepoAccess
   // rows are untouched. Distinct from deletion, which removes everything.
-  archivedAt       DateTime? @map("archived_at")
+  archivedAt             DateTime? @map("archived_at")
   // Opt-in gate for anything that sends this repo's code to an LLM. Default
   // off deliberately: R2 ships to other people, and nobody's private source
   // should reach a model provider because a default said so. Checked in the
   // insight worker before any diff is fetched, not just before the call.
-  aiEnabled        Boolean   @default(false) @map("ai_enabled")
+  aiEnabled              Boolean   @default(false) @map("ai_enabled")
 
   events       Event[]
   authors      Author[]
@@ -183,6 +203,11 @@ model Branch {
   headSha           String?   @map("head_sha")
   createdAt         DateTime  @map("created_at")
   mergedAt          DateTime? @map("merged_at")
+  // COALESCE(merged_at, created_at), materialized. The timeline orders by
+  // "when did this branch last do anything", which as an expression can't be
+  // ordered on by Prisma and can't use an index — and the list is paginated
+  // now, so that ordering has to be both stable and cheap at an offset.
+  lastActivityAt    DateTime  @default(now()) @map("last_activity_at")
   commitCount       Int       @default(0) @map("commit_count")
   uniqueAuthors     Int       @default(0) @map("unique_authors")
   significanceScore Float     @default(0) @map("significance_score")
@@ -192,9 +217,20 @@ model Branch {
   colorIndex        Int       @default(0) @map("color_index")
   // Name of the branch this one diverged from (usually the default branch).
   baseRefName       String?   @map("base_ref_name")
+  // Commit author logins sampled from the branch's PR (AUTHOR_SAMPLE_SIZE in
+  // github-sync.ts). The sync already fetched these to count uniqueAuthors
+  // and used to discard them; kept now so the timeline can render real faces
+  // (joined to Author by login) instead of just a number. Logins only —
+  // commits authored by an email with no linked GitHub account contribute to
+  // uniqueAuthors but have no avatar to show, so they're not stored here.
+  contributorLogins String[]  @default([]) @map("contributor_logins")
 
   @@unique([repoId, name])
   @@index([repoId, significanceScore])
+  // Serves the timeline's chronological, time-windowed row query.
+  @@index([repoId, createdAt])
+  // Serves the timeline's paginated window directly.
+  @@index([repoId, lastActivityAt])
   @@map("branches")
 }
 
@@ -241,6 +277,15 @@ model PullRequest {
   // Combined status of the head commit's checks/required contexts — null
   // means no checks are configured for this PR.
   checkStatus    CheckStatus? @map("check_status")
+  // Who actually pressed merge, which is routinely not the PR author — the
+  // Event row for a merge records the author, so this is the only place the
+  // merger is known. Null for anything not merged.
+  mergedByLogin  String?      @map("merged_by_login")
+  // Logins of everyone with a submitted review (GitHub's latestReviews —
+  // one entry per reviewer, their most recent review). Distinct from
+  // reviewDecision, which is the single rolled-up verdict and says nothing
+  // about who reached it.
+  reviewers      String[]     @default([]) @map("reviewers")
   syncedAt       DateTime     @default(now()) @map("synced_at")
 
   @@unique([repoId, number])

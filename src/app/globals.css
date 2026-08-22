@@ -135,3 +135,52 @@ body {
     animation: none;
   }
 }
+
+/* Timeline window stepping (components/timeline-list/timeline-list.tsx).
+
+   A real scroll, not an enter animation: the list is remounted (via a `key`)
+   on each new window and starts displaced by exactly the distance it moved,
+   then travels to rest. STEP is 2 of WINDOW_SIZE 5 rows, and a percentage
+   transform resolves against the element's own height, so 40% *is* two rows
+   — no row-height measurement to keep in sync. The three rows shared between
+   the old and new window therefore start at the exact position they occupied
+   before and slide to their new one, which is what makes it read as the
+   window scrolling rather than as content being replaced.
+
+   Keep 40% in step with STEP / WINDOW_SIZE in timeline-list.tsx. */
+@keyframes timeline-scroll-up {
+  from {
+    opacity: 0.35;
+    transform: translateY(40%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes timeline-scroll-down {
+  from {
+    opacity: 0.35;
+    transform: translateY(-40%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-slide-up {
+  animation: timeline-scroll-up 380ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+
+.animate-slide-down {
+  animation: timeline-scroll-down 380ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-slide-up,
+  .animate-slide-down {
+    animation: none;
+  }
+}
