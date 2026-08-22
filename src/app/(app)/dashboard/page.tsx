@@ -32,6 +32,7 @@ import { AttributionWidget } from "@/components/dashboard/attribution-widget";
 import { RiskWidget } from "@/components/dashboard/risk-widget";
 import { getAttributionForUser } from "@/lib/attribution-queries";
 import { enqueueDigest } from "@/lib/queue";
+import { checkAllowance } from "@/lib/entitlements";
 import { userCanReadRepo } from "@/lib/repo-access";
 
 const TREND_DAYS = 14;
@@ -100,9 +101,15 @@ async function generateDigestAction(formData: FormData) {
 
   // Enqueue only. The LLM call happens in the worker; this action returns as
   // soon as the job is accepted, so the request never waits on a model.
+  // The first of the two entitlement checks (lib/entitlements.ts): refusing
+  // here keeps a user's quota from being spent by a job they'd only be told
+  // about after it failed. The worker checks again before actually spending.
+  const allowance = await checkAllowance(session.user.id, "digest");
+  if (!allowance.allowed) return;
+
   const period = (formData.get("period") as string | null) ?? "24h";
   const { windowStart, windowEnd } = digestWindow(isDigestPeriod(period) ? period : "24h");
-  await enqueueDigest(repoId, windowStart, windowEnd);
+  await enqueueDigest(repoId, windowStart, windowEnd, session.user.id);
   revalidatePath("/dashboard");
 }
 

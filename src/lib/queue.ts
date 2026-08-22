@@ -162,15 +162,27 @@ if (process.env.NODE_ENV !== "production")
 
 // --- Insight generation (ROADMAP.md R1) ---
 
+/**
+ * `userId` is who asked, which is who pays: their own API key runs the call if
+ * they have one, and the quota is counted against them (lib/entitlements.ts).
+ * Nullable because not every insight has a person behind it — a scheduled
+ * digest has a repo but no clicker, and runs on the deployment's own key.
+ *
+ * It is NOT part of the job id: two users asking for the same window want the
+ * same digest, and the second one should collapse onto the first job rather
+ * than pay for a duplicate. Whoever got there first is billed; the inputHash
+ * cache means the second pays nothing either way.
+ */
 export type InsightJobData =
   | {
       kind: "window";
       repoId: string;
+      userId: string | null;
       /** ISO strings, not Dates — BullMQ round-trips job data through JSON. */
       windowStart: string;
       windowEnd: string;
     }
-  | { kind: "branch"; repoId: string; branch: string };
+  | { kind: "branch"; repoId: string; userId: string | null; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -230,13 +242,28 @@ async function enqueueInsightJob(jobId: string, data: InsightJobData): Promise<{
   return { enqueued: true };
 }
 
-export async function enqueueDigest(repoId: string, windowStart: Date, windowEnd: Date): Promise<{ enqueued: boolean }> {
+export async function enqueueDigest(
+  repoId: string,
+  windowStart: Date,
+  windowEnd: Date,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
   const windowStartIso = windowStart.toISOString();
   const windowEndIso = windowEnd.toISOString();
   const jobId = insightJobId(repoId, windowStartIso, windowEndIso);
-  return enqueueInsightJob(jobId, { kind: "window", repoId, windowStart: windowStartIso, windowEnd: windowEndIso });
+  return enqueueInsightJob(jobId, {
+    kind: "window",
+    repoId,
+    userId,
+    windowStart: windowStartIso,
+    windowEnd: windowEndIso,
+  });
 }
 
-export async function enqueueBranchDigest(repoId: string, branch: string): Promise<{ enqueued: boolean }> {
-  return enqueueInsightJob(branchInsightJobId(repoId, branch), { kind: "branch", repoId, branch });
+export async function enqueueBranchDigest(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchInsightJobId(repoId, branch), { kind: "branch", repoId, userId, branch });
 }

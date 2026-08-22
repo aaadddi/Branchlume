@@ -462,12 +462,26 @@ model RepoRead {
 // system — see GithubAppInstallation / GithubAppUserAuth below, and
 // repos.installation_id.
 
+// What a user is entitled to. Deterministic insights (risk flags, chips,
+// coupling, attribution) are free on every plan forever because they cost
+// nothing to produce — only LLM output is metered. See lib/entitlements.ts for
+// the actual limits, and AI-FEATURES.md §5 for why the line falls there.
+//
+// No billing integration exists yet: this column is flipped by hand (Prisma
+// Studio) during development. That is deliberate — the entitlement layer has to
+// work and be enforced before there is any point charging for it.
+enum Plan {
+  free
+  pro
+}
+
 model User {
   id            String    @id @default(uuid())
   name          String?
   email         String?   @unique
   emailVerified DateTime? @map("email_verified")
   image         String?
+  plan          Plan      @default(free)
 
   accounts         Account[]
   sessions         Session[]
@@ -476,8 +490,73 @@ model User {
   dashboardWidgets DashboardWidget[]
   repoReads        RepoRead[]
   riskFlagReviews  RiskFlagReview[]
+  llmKey           UserLlmKey?
+  aiUsage          AiUsage[]
 
   @@map("users")
+}
+
+// A user's own model-provider key. One per user, not one per provider: this is
+// "which account pays for my insights", and a second key would only ever be a
+// second answer to a question that has one.
+//
+// The key is a live credential belonging to someone else — it is never returned
+// to the client and never logged. `keyHint` (last 4 characters) exists so the
+// settings page can show *which* key is stored without reading it back, the
+// same shape GitHub uses for its own tokens. In production this column is
+// encrypted at rest alongside Account.access_token and
+// GithubAppUserAuth.accessToken; it is not a new class of secret, just a new
+// instance of one the app already holds.
+model UserLlmKey {
+  userId    String   @id @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // "gemini" | "openai" | "anthropic" — LlmProvider in lib/llm.ts. Stored as a
+  // string rather than an enum because the set is owned by that module (which
+  // the worker imports without Prisma) and adding a provider shouldn't need a
+  // migration.
+  provider  String
+  apiKey    String   @map("api_key")
+  keyHint   String   @map("key_hint")
+  // Null means "that provider's default model". Lets a user on their own key
+  // pick a bigger model than the one we'd default them to, since they're paying.
+  model     String?
+  // Cleared on the first 401/403 from the provider, so the UI can say "your key
+  // stopped working" instead of silently falling back and billing us.
+  lastError String?  @map("last_error")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user_llm_keys")
+}
+
+// Monthly LLM spend per user, per insight kind. The unit is a calendar month
+// because that is the unit a quota is stated in ("5 branch stories a month").
+//
+// Written after a call succeeds, and read *before* the next one — the enqueue
+// path reads it so the UI can say "3 of 5 left" without a queue round-trip, and
+// the worker reads it again immediately before spending, which is the check
+// that actually protects the bill. A cached insight (inputHash hit) costs
+// nothing and is deliberately not recorded here: it never reached a provider.
+//
+// Rows for a user on their own key are still written — the quota stops applying
+// (they're paying), but "how much did this cost" stays answerable either way.
+model AiUsage {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // "YYYY-MM", UTC. A string rather than a date because it is only ever
+  // grouped and compared for equality, never ordered as a range.
+  month     String
+  kind      String
+  ownKey    Boolean  @default(false) @map("own_key")
+  calls     Int      @default(0)
+  tokensIn  Int      @default(0) @map("tokens_in")
+  tokensOut Int      @default(0) @map("tokens_out")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, month, kind, ownKey])
+  @@index([userId, month])
+  @@map("ai_usage")
 }
 
 // Per-user dashboard customization. Absence of a row for a given (userId,

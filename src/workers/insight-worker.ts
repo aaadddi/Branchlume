@@ -17,8 +17,13 @@ async function processInsight(job: Job<InsightJobData>) {
 
   try {
     return job.data.kind === "window"
-      ? await generateDigestForWindow(job.data.repoId, new Date(job.data.windowStart), new Date(job.data.windowEnd))
-      : await generateBranchDigest(job.data.repoId, job.data.branch);
+      ? await generateDigestForWindow(
+          job.data.repoId,
+          new Date(job.data.windowStart),
+          new Date(job.data.windowEnd),
+          job.data.userId
+        )
+      : await generateBranchDigest(job.data.repoId, job.data.branch, job.data.userId);
   } catch (err) {
     // Record the failure on the Digest row so the UI can say what went wrong
     // instead of showing a card stuck on "generating" forever. Matched by

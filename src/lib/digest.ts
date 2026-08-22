@@ -13,7 +13,9 @@
 // own Gemini/OpenAI/Anthropic key.
 import { createHash } from "node:crypto";
 import { prisma } from "./prisma.ts";
-import { generateJson, type JsonSchema } from "./llm.ts";
+import { generateJson, LlmAuthError, type JsonSchema } from "./llm.ts";
+import { resolveLlmCredentials, markLlmKeyFailed } from "./llm-credentials.ts";
+import { checkAllowance, recordUsage } from "./entitlements.ts";
 import { fetchRangeDiff, renderDiffForPrompt } from "./diffs.ts";
 import { detectRiskSignals, type RiskFlag } from "./risk-signals.ts";
 import { getOctokit } from "./github-sync.ts";
@@ -142,6 +144,8 @@ function hashInput(prompt: string): string {
 async function runDigestPipeline(params: {
   repo: { id: string; owner: string; name: string; installationId: string | null };
   digestId: string;
+  /** Who asked, and therefore whose key pays and whose quota is charged. Null for scheduled work. */
+  userId: string | null;
   /** Everything shown to the model — commits AND merges, so a merge's "from owner/branch" text is visible for citation. */
   promptCommits: PromptCommit[];
   /** What the UI calls "N commits" — real commits only, so a merge-structural row never inflates the displayed count. */
@@ -151,7 +155,7 @@ async function runDigestPipeline(params: {
   windowStart: Date;
   windowEnd: Date;
 }): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[] }> {
-  const { repo, digestId, promptCommits, commitCount, baseSha, headSha, windowStart, windowEnd } = params;
+  const { repo, digestId, userId, promptCommits, commitCount, baseSha, headSha, windowStart, windowEnd } = params;
 
   const token = await resolveSyncToken(repo);
   if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
@@ -178,13 +182,54 @@ async function runDigestPipeline(params: {
 
   let insightId: string;
   if (existing) {
+    // A cache hit reached no provider, so it charges no quota and bills no key.
+    // This is why a re-opened dashboard and a BullMQ retry are both free.
     insightId = existing.id;
   } else {
-    const result = await generateJson<DigestBody>({
-      prompt,
-      schema: RESPONSE_SCHEMA,
-      systemInstruction: SYSTEM_INSTRUCTION,
-    });
+    // The authoritative allowance check: the enqueue path checked too, so the
+    // UI could refuse instantly, but a bound server action is directly callable
+    // and only this one runs immediately before money is spent.
+    if (userId) {
+      const allowance = await checkAllowance(userId, "digest");
+      if (!allowance.allowed) {
+        throw new DigestError(
+          allowance.reason === "plan"
+            ? "Digests are not included on your plan"
+            : `Monthly digest limit reached (${allowance.used}/${allowance.limit})`
+        );
+      }
+    }
+
+    const credentials = await resolveLlmCredentials(userId);
+    if (!credentials) throw new DigestError("no LLM provider is configured");
+
+    let result;
+    try {
+      result = await generateJson<DigestBody>({
+        prompt,
+        schema: RESPONSE_SCHEMA,
+        systemInstruction: SYSTEM_INSTRUCTION,
+        credentials,
+      });
+    } catch (err) {
+      // Their key, their problem to fix — but only if it was theirs. Flagging
+      // the row stops every later job silently falling back onto our bill
+      // without the user ever being told the key went bad.
+      if (err instanceof LlmAuthError && credentials.userId) {
+        await markLlmKeyFailed(credentials.userId, (err as Error).message);
+      }
+      throw err;
+    }
+
+    if (userId) {
+      await recordUsage({
+        userId,
+        kind: "digest",
+        ownKey: Boolean(credentials.userId),
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+      });
+    }
     const created = await prisma.insight.create({
       data: {
         repoId: repo.id,
@@ -264,7 +309,8 @@ export class DigestError extends Error {}
 export async function generateDigestForWindow(
   repoId: string,
   windowStart: Date,
-  windowEnd: Date
+  windowEnd: Date,
+  userId: string | null = null
 ): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) {
@@ -316,6 +362,7 @@ export async function generateDigestForWindow(
   return runDigestPipeline({
     repo,
     digestId: digest.id,
+    userId,
     promptCommits: allEvents,
     commitCount: commits.length,
     baseSha,
@@ -341,7 +388,8 @@ export async function generateDigestForWindow(
  */
 export async function generateBranchDigest(
   repoId: string,
-  branchName: string
+  branchName: string,
+  userId: string | null = null
 ): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) {
@@ -393,6 +441,7 @@ export async function generateBranchDigest(
   return runDigestPipeline({
     repo,
     digestId: digest.id,
+    userId,
     promptCommits: commits,
     commitCount: commits.length,
     baseSha: branch.baseSha,

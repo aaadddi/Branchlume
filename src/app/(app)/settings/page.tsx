@@ -4,10 +4,57 @@ import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getInstallationUrl, getUserAuthorizationUrl, isGithubAppConfigured } from "@/lib/github-app";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LlmKeyPanel } from "@/components/settings/llm-key-panel";
+import { getUsageSummary } from "@/lib/entitlements";
+import { keyHint } from "@/lib/llm-credentials";
+import { isLlmProvider } from "@/lib/llm";
+import { revalidatePath } from "next/cache";
+
+async function saveLlmKeyAction(formData: FormData) {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+
+  const provider = formData.get("provider");
+  const apiKey = (formData.get("apiKey") as string | null)?.trim();
+  // Re-validated here rather than trusted from the select: a server action is
+  // directly callable, and this value picks which vendor a credential is sent to.
+  if (!apiKey || typeof provider !== "string" || !isLlmProvider(provider)) return;
+
+  const model = (formData.get("model") as string | null)?.trim() || null;
+  const data = { provider, apiKey, keyHint: keyHint(apiKey), model, lastError: null };
+  await prisma.userLlmKey.upsert({
+    where: { userId: session.user.id },
+    // Replacing a key clears lastError on purpose — a new key deserves a fresh
+    // attempt, and leaving the old failure would keep the user on our key
+    // forever with no way back.
+    create: { userId: session.user.id, ...data },
+    update: data,
+  });
+  revalidatePath("/settings");
+}
+
+async function removeLlmKeyAction() {
+  "use server";
+  const session = await auth();
+  if (!session?.user) return;
+  await prisma.userLlmKey.deleteMany({ where: { userId: session.user.id } });
+  revalidatePath("/settings");
+}
 
 export default async function Settings() {
   const session = await auth();
   if (!session?.user) redirect("/");
+
+  const [storedKey, usageSummary] = await Promise.all([
+    prisma.userLlmKey.findUnique({
+      where: { userId: session.user.id },
+      // Never select apiKey: this value crosses into a rendered page, and the
+      // key itself has no reason to leave the database after it is stored.
+      select: { provider: true, keyHint: true, model: true, lastError: true },
+    }),
+    getUsageSummary(session.user.id),
+  ]);
 
   const appConfigured = isGithubAppConfigured();
   const connection = appConfigured
@@ -48,6 +95,14 @@ export default async function Settings() {
           <ThemeToggle />
         </div>
       </section>
+
+      <LlmKeyPanel
+        storedKey={storedKey}
+        plan={usageSummary.plan}
+        usage={usageSummary.rows}
+        saveAction={saveLlmKeyAction}
+        removeAction={removeLlmKeyAction}
+      />
 
       <section className="rounded-xl border border-border bg-surface p-5">
         <div className="flex items-start justify-between gap-4">
