@@ -1,15 +1,19 @@
 // The Overnight Digest (ROADMAP.md R1): turn a window of a repo's history
 // into a few plain-English narratives a human can read in under a minute.
 //
-// Single Gemini call, deliberately. Map-reduce (summarize each PR, then
+// A SINGLE model call, deliberately. Map-reduce (summarize each PR, then
 // summarize the summaries) exists to work around small context windows; a
-// night of agent commits fits in Gemini's whole, so the extra machinery would
-// buy nothing here and cost a round of fidelity. Revisit in R2 if cost data
-// says otherwise.
+// night of agent commits fits in a modern context window whole, so the extra
+// machinery would buy nothing here and cost a round of fidelity. Revisit in R2
+// if cost data says otherwise.
+//
+// Which provider actually runs it is lib/llm.ts's business, not this file's —
+// the prompt and its schema are provider-neutral (JsonSchema, not any one
+// SDK's type) so the same digest can be produced on the app's key or a user's
+// own Gemini/OpenAI/Anthropic key.
 import { createHash } from "node:crypto";
-import { Type, type Schema } from "@google/genai";
 import { prisma } from "./prisma.ts";
-import { generateJson } from "./llm.ts";
+import { generateJson, type JsonSchema } from "./llm.ts";
 import { fetchRangeDiff, renderDiffForPrompt } from "./diffs.ts";
 import { detectRiskSignals, type RiskFlag } from "./risk-signals.ts";
 import { getOctokit } from "./github-sync.ts";
@@ -39,46 +43,46 @@ export type DigestBody = {
 
 export type { RiskFlag };
 
-const RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
+const RESPONSE_SCHEMA: JsonSchema = {
+  type: "object",
   properties: {
     headline: {
-      type: Type.STRING,
+      type: "string",
       description:
         "ONE short sentence (max ~20 words) for the whole window. Plain terms. Do not list every area touched — name the most significant change.",
     },
     narratives: {
-      type: Type.ARRAY,
+      type: "array",
       description: "Themes of work, most significant first. Never one per commit.",
       items: {
-        type: Type.OBJECT,
+        type: "object",
         properties: {
           title: {
-            type: Type.STRING,
+            type: "string",
             description:
               "Short scannable label, MAX 8 WORDS, no trailing period. It is read in a collapsed list, so it must stand alone, e.g. 'Auth moved from JWTs to DB sessions'.",
           },
           summary: {
-            type: Type.STRING,
+            type: "string",
             description:
               "AT MOST 2 sentences. What changed and the one consequence that matters. Only shown when the reader expands the topic, so lead with the part they could not get from the commit message. No lists, no restating the title.",
           },
           commitShas: {
-            type: Type.ARRAY,
+            type: "array",
             description: "Full SHAs of every commit in this theme. Required — this is the citation.",
-            items: { type: Type.STRING },
+            items: { type: "string" },
           },
           files: {
-            type: Type.ARRAY,
+            type: "array",
             description: "Most relevant file paths touched, at most 5.",
-            items: { type: Type.STRING },
+            items: { type: "string" },
           },
         },
         required: ["title", "summary", "commitShas", "files"],
       },
     },
     minorNote: {
-      type: Type.STRING,
+      type: "string",
       description:
         "One line collapsing trivial commits (dependency bumps, formatting, typos), e.g. '+19 commits of dependency bumps and formatting.' Empty string if there were none.",
     },
@@ -198,7 +202,7 @@ async function runDigestPipeline(params: {
     insightId = created.id;
     console.log(
       `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
-        `${commitCount} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
+        `${commitCount} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.provider}/${result.model})`
     );
   }
 

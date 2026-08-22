@@ -6,11 +6,13 @@ import { generateDigestForWindow, generateBranchDigest, DigestError } from "../l
 import { isLlmConfigured } from "../lib/llm.ts";
 
 async function processInsight(job: Job<InsightJobData>) {
-  // No key means AI is switched off for this deployment, not that this job is
-  // broken — fail it terminally rather than burning retries against a
-  // condition no backoff can change.
+  // No key for ANY provider means AI is switched off for this deployment, not
+  // that this job is broken — fail it terminally rather than burning retries
+  // against a condition no backoff can change.
   if (!isLlmConfigured()) {
-    throw new UnrecoverableError("GEMINI_API_KEY is not set — insight generation is disabled");
+    throw new UnrecoverableError(
+      "No LLM API key is set (GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) — insight generation is disabled"
+    );
   }
 
   try {
