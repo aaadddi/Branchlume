@@ -45,7 +45,7 @@ githubApp.webhooks.on("push", async ({ payload }) => {
 // new state worth a refresh.
 githubApp.webhooks.on(
   ["pull_request", "pull_request_review", "check_suite.completed"],
-  async ({ payload }) => {
+  async ({ name, payload }) => {
     const owner = payload.repository.owner?.login;
     if (!owner) return;
     const repo = await prisma.repo.findUnique({
@@ -53,6 +53,23 @@ githubApp.webhooks.on(
     });
     // Same "we don't sync this anymore" gate triggerManualSync applies for push.
     if (!repo?.installationId || repo.archivedAt) return;
+
+    // A merge is the one event in this group that changes commit history and
+    // branch state rather than just PR metadata: it puts a merge commit on the
+    // base branch and gives the head branch its mergedAt. The pr-only path
+    // writes neither — it never calls upsertBranches — so a merged PR would
+    // flip to "merged" in the PullRequest table while Branch.mergedAt, which
+    // is what the timeline actually orders and renders on, stayed null until
+    // the next full sync up to an hour later.
+    //
+    // The push handler above would otherwise cover this, but only for an App
+    // actually subscribed to `push` — a subscription this code can't verify
+    // and doesn't control. Routing a merge to the full sync directly means
+    // the timeline is correct either way.
+    if (name === "pull_request" && payload.action === "closed" && payload.pull_request.merged) {
+      await triggerManualSync(repo.id);
+      return;
+    }
     await enqueuePullRequestOnlySync(repo.id);
   }
 );
