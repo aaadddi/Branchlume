@@ -96,12 +96,30 @@ async function processPullRequestOnlySync(job: Job<RepoSyncJobData>) {
   // not touch the backfill cursors the full sync owns. One page only — a
   // webhook fires because one PR just changed, and the cutoff keeps even
   // that page small.
-  const page = await fetchPullRequests(octokit, repo.owner, repo.name, {
+  const walk: PRWalkOptions = {
     mode: "incremental",
     since: repo.lastSyncedAt ?? EPOCH,
     after: null,
-  });
-  await upsertPullRequests(repo.id, page.snapshots);
+  };
+
+  // Both halves of the PR-derived state, not just the snapshot. Branch rows
+  // come only from fetchPRBranches — fetchBranchRefs emits branch_created
+  // *events* and never a spine — so refreshing PullRequest alone left a newly
+  // opened PR's branch with no Branch row at all, and the timeline renders
+  // from Branch (getBranchWindow). The PR showed up in the database and
+  // stayed invisible in the app until the next full sync, which on a repo
+  // whose App isn't subscribed to `push` means waiting on the poller.
+  //
+  // This is the same walk the snapshot already does, against the same cutoff,
+  // so it costs one extra early-terminating page — not a commit-history walk.
+  // Deliberately no insertEvents here: pr_merged rows are immutable history
+  // the full sync owns, and a merge routes to the full sync anyway.
+  const [snapshotPage, branchPage] = await Promise.all([
+    fetchPullRequests(octokit, repo.owner, repo.name, walk),
+    fetchPRBranches(octokit, repo.owner, repo.name, walk),
+  ]);
+  await upsertPullRequests(repo.id, snapshotPage.snapshots);
+  await upsertBranches(repo.id, branchPage.branches);
   return { prOnly: true };
 }
 
