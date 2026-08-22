@@ -366,6 +366,11 @@ model Issue {
 
 enum InsightKind {
   digest
+  // The narrative of one branch end to end (AI-FEATURES.md feature 1). Stored
+  // as an Insight with subjectType "branch" and the branch name as subjectKey,
+  // with no Digest row: a Digest is a *window* of history, and a branch is a
+  // bounded unit of work rather than a recency question.
+  branch_story
 }
 
 // One stored LLM output. Deliberately generic over what it describes
