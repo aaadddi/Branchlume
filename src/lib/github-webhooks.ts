@@ -6,7 +6,14 @@
 import { prisma } from "@/lib/prisma";
 import { triggerManualSync } from "@/lib/repos";
 import { enqueuePullRequestOnlySync } from "@/lib/queue";
-import { getGithubApp, upsertInstallationRecord, markInstallationGone, releaseRepo } from "@/lib/github-app";
+import {
+  getGithubApp,
+  upsertInstallationRecord,
+  markInstallationGone,
+  releaseRepo,
+  attachInstallationRepos,
+  attachRepo,
+} from "@/lib/github-app";
 
 // Registered once per process — Node caches the module, so importing this
 // file (which the webhook route does, to call verifyAndDispatchWebhook) is
@@ -59,9 +66,23 @@ githubApp.webhooks.on(["installation.deleted", "installation.suspend"], async ({
 });
 
 githubApp.webhooks.on("installation.unsuspend", async ({ payload }) => {
+  const installationId = String(payload.installation.id);
   await prisma.githubAppInstallation
-    .update({ where: { installationId: String(payload.installation.id) }, data: { suspendedAt: null } })
+    .update({ where: { installationId }, data: { suspendedAt: null } })
     .catch(() => {});
+  // Suspending ran markInstallationGone, which nulled installationId on every
+  // repo the installation covered — clearing suspendedAt alone would bring the
+  // account out of suspension with a healthy-looking registry row and every
+  // webhook still being silently dropped.
+  await attachInstallationRepos(installationId);
+});
+
+githubApp.webhooks.on("installation_repositories.added", async ({ payload }) => {
+  const installationId = String(payload.installation.id);
+  for (const repo of payload.repositories_added) {
+    const [owner, name] = repo.full_name.split("/");
+    await attachRepo(owner, name, installationId);
+  }
 });
 
 githubApp.webhooks.on("installation_repositories.removed", async ({ payload }) => {
