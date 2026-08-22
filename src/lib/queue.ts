@@ -182,7 +182,8 @@ export type InsightJobData =
       windowStart: string;
       windowEnd: string;
     }
-  | { kind: "branch"; repoId: string; userId: string | null; branch: string };
+  | { kind: "branch"; repoId: string; userId: string | null; branch: string }
+  | { kind: "story"; repoId: string; userId: string | null; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -258,6 +259,47 @@ export async function enqueueDigest(
     windowStart: windowStartIso,
     windowEnd: windowEndIso,
   });
+}
+
+/**
+ * Job id is keyed by head sha, matching the insight's own subject key: two
+ * people asking for the same branch at the same commit collapse onto one job,
+ * and a new commit is a genuinely different job rather than a no-op dedupe
+ * against the previous one.
+ */
+export async function enqueueBranchStory(
+  repoId: string,
+  branch: string,
+  headSha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchStoryJobId(repoId, branch, headSha), { kind: "story", repoId, userId, branch });
+}
+
+/**
+ * Keyed by head sha as well as branch, so a new commit is a genuinely different
+ * job rather than a no-op dedupe against the previous one.
+ *
+ * Same sanitising as the helpers above, for the same reason stated there:
+ * BullMQ reserves `:` as its own key separator and rejects a custom id
+ * containing one. Slashes and dots go too — branch names are full of them.
+ */
+export const branchStoryJobId = (repoId: string, branch: string, headSha: string) =>
+  `${repoId}-story-${branch}-${headSha}`.replace(/[:./]/g, "-");
+
+/**
+ * Whether a job for these exact inputs is still in flight. The story UI has no
+ * status row of its own (unlike Digest) — an insight either exists or does not
+ * — so "generating" is answered by the queue itself rather than by a column
+ * that would have to be kept in sync with it.
+ */
+export async function insightJobState(jobId: string): Promise<"pending" | "failed" | null> {
+  const job = await insightQueue.getJob(jobId);
+  if (!job) return null;
+  const state = await job.getState();
+  if (state === "failed") return "failed";
+  if (state === "completed") return null;
+  return "pending";
 }
 
 export async function enqueueBranchDigest(

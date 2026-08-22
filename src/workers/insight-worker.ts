@@ -3,6 +3,8 @@ import { createRedisConnection } from "../lib/redis.ts";
 import { prisma } from "../lib/prisma.ts";
 import { INSIGHT_QUEUE, type InsightJobData } from "../lib/queue.ts";
 import { generateDigestForWindow, generateBranchDigest, DigestError } from "../lib/digest.ts";
+import { generateBranchStory } from "../lib/branch-story.ts";
+import { InsightError } from "../lib/insights.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
 async function processInsight(job: Job<InsightJobData>) {
@@ -13,6 +15,18 @@ async function processInsight(job: Job<InsightJobData>) {
     throw new UnrecoverableError(
       "No LLM API key is set (GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) — insight generation is disabled"
     );
+  }
+
+  // Stories have no status row to mark, so they short-circuit the digest
+  // error handling below entirely — a failed job is visible through the queue,
+  // which is also how the UI learns it is still generating.
+  if (job.data.kind === "story") {
+    try {
+      return await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId);
+    } catch (err) {
+      if (err instanceof InsightError) throw new UnrecoverableError((err as Error).message);
+      throw err;
+    }
   }
 
   try {

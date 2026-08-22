@@ -14,11 +14,14 @@ import { fetchRangeDiff, renderDiffForPrompt } from "./diffs.ts";
 import { detectRiskSignals, type RiskFlag } from "./risk-signals.ts";
 import { getOctokit } from "./github-sync.ts";
 import { resolveSyncToken } from "./user-github.ts";
-import { runInsight, hashInput, InsightError } from "./insights.ts";
+import { runInsight, InsightError } from "./insights.ts";
 import type { JsonSchema } from "./llm.ts";
 
 /** Bump when the prompt or schema changes meaningfully — see runInsight's cache key. */
 export const BRANCH_STORY_PROMPT_VERSION = 1;
+
+/** Shared by the generator and every reader, so the two can never disagree about where a story lives. */
+export const branchStorySubjectKey = (branch: string, headSha: string) => `${branch}@${headSha}`;
 
 export type StoryStage = {
   label: string;
@@ -217,10 +220,17 @@ export async function generateBranchStory(
     kind: "branch_story",
     meteredAs: "branch_story",
     subjectType: "branch",
-    // Branch name AND input hash: the name alone would serve a stale story
-    // after new commits landed, and the hash alone would lose which branch a
-    // row belongs to, which the UI needs to list stories per repo.
-    subjectKey: `${branchName}@${hashInput(prompt)}`,
+    // Branch name AND head sha, NOT the prompt hash. The name alone would serve
+    // a stale story after new commits landed; the prompt hash would be correct
+    // but unknowable to a reader — computing it needs the diff, i.e. a GitHub
+    // round-trip, just to answer "does a story exist for this branch yet". The
+    // head sha is already on the Branch row, so the UI looks a story up for
+    // free, and it moves exactly when the story should be regenerated.
+    //
+    // Consequence worth stating: editing a PR description does NOT invalidate
+    // a story. That is the intended trade — a typo fix in a description should
+    // not silently re-bill a generation.
+    subjectKey: branchStorySubjectKey(branchName, branch.headSha),
     promptVersion: BRANCH_STORY_PROMPT_VERSION,
     prompt,
     schema: RESPONSE_SCHEMA,
