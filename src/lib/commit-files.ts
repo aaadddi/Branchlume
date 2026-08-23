@@ -204,6 +204,22 @@ export async function backfillCommitFiles(
   return done;
 }
 
+/**
+ * The area a path belongs to: two segments deep where that is meaningful, one
+ * otherwise. `src/auth/session.ts` is "src/auth" rather than the useless "src",
+ * while `Dockerfile` stays whole.
+ *
+ * Lives here rather than beside either caller because "unusual changes" and
+ * "who wrote this" must bucket paths identically — two definitions of an area
+ * would let the same commit be reported in different places under different
+ * names.
+ */
+export function areaOf(path: string): string {
+  const parts = path.split("/");
+  if (parts.length <= 2) return parts[0];
+  return `${parts[0]}/${parts[1]}`;
+}
+
 const TEST_PATH = /\.(test|spec)\.(ts|tsx|js|jsx|py|rb|go)$|(^|\/)(__tests__|tests?)\//i;
 
 export function isTestPath(path: string): boolean {

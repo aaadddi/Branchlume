@@ -69,6 +69,48 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
             </p>
           )}
 
+          {stats.areas.length > 0 && (
+            <div className="mt-3 border-t border-border pt-3">
+              <p className="text-[11px] font-medium uppercase tracking-[0.1em] text-muted-faint">
+                Where agent work lands
+              </p>
+              <div className="mt-2 flex flex-col gap-1.5">
+                {stats.areas.map((a) => {
+                  const share = a.total === 0 ? 0 : Math.round((a.agent / a.total) * 100);
+                  return (
+                    <div
+                      key={a.area}
+                      className="grid grid-cols-[minmax(0,1fr)_70px_34px] items-center gap-2 text-[11px]"
+                    >
+                      <code className="truncate font-mono text-foreground" title={a.area}>
+                        {a.area}
+                      </code>
+                      {/* Share of THIS area's changes that were agent-written —
+                          not the area's share of all agent work. The first
+                          answers "who works here", which is the question; the
+                          second just re-describes where the repo is busiest. */}
+                      <span className="h-1.5 overflow-hidden rounded-full bg-surface-sunken">
+                        <span
+                          className="block h-full rounded-full"
+                          style={{ width: `${share}%`, backgroundColor: "var(--branch-violet)" }}
+                        />
+                      </span>
+                      <span className="text-right tabular-nums text-muted-faint">{share}%</span>
+                    </div>
+                  );
+                })}
+              </div>
+              {/* The denominator, always. This is computed from whatever file
+                  history has been recorded so far, which fills in a few commits
+                  per sync — a share drawn from 3 of 40 commits is not wrong,
+                  but showing it without saying so would be. */}
+              <p className="mt-2 text-[11px] text-muted-faint">
+                From {stats.areaCoverage.commitsWithFiles} of {stats.areaCoverage.commitsTotal} commits with recorded
+                file history
+              </p>
+            </div>
+          )}
+
           {stats.mergedPRs > 0 && (
             <div className="mt-3 border-t border-border pt-3">
               <p className="text-sm text-foreground">

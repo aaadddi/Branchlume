@@ -10,6 +10,7 @@
 // area is arithmetic, it is checkable against the file list, and it costs
 // nothing — which also keeps the whole widget free on every plan.
 import { prisma } from "@/lib/prisma";
+import { areaOf } from "@/lib/commit-files";
 
 /**
  * Below this many merged PRs a median is not a baseline, it is a coincidence.
@@ -51,18 +52,6 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-
-/**
- * The area a path belongs to: two segments deep where that is meaningful, one
- * otherwise. `src/auth/session.ts` is "src/auth" rather than the useless "src",
- * while `Dockerfile` stays whole.
- */
-function areaOf(path: string): string {
-  const parts = path.split("/");
-  if (parts.length === 1) return parts[0];
-  if (parts.length === 2) return parts[0];
-  return `${parts[0]}/${parts[1]}`;
 }
 
 /**
