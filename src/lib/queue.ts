@@ -186,7 +186,8 @@ export type InsightJobData =
   | { kind: "story"; repoId: string; userId: string | null; branch: string }
   | { kind: "explain"; repoId: string; userId: string | null; sha: string }
   | { kind: "why"; repoId: string; userId: string | null; sha: string }
-  | { kind: "compare"; repoId: string; userId: string | null; branch: string };
+  | { kind: "compare"; repoId: string; userId: string | null; branch: string }
+  | { kind: "architecture"; repoId: string; userId: string | null };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -340,6 +341,16 @@ export async function enqueueBranchCompare(
 /** Sanitised like the other job ids — BullMQ rejects `:` and branch names are full of `/`. */
 export const branchCompareJobId = (repoId: string, branch: string) =>
   `${repoId}-compare-${branch}`.replace(/[:./]/g, "-");
+
+export async function enqueueArchitecture(
+  repoId: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(architectureJobId(repoId), { kind: "architecture", repoId, userId });
+}
+
+/** One per repo: the subject is the whole repository, so two people asking collapse onto one job. */
+export const architectureJobId = (repoId: string) => `${repoId}-architecture`;
 
 export async function enqueueBranchDigest(
   repoId: string,

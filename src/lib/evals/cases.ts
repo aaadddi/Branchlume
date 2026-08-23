@@ -30,7 +30,7 @@ export type Expectation = {
 
 export type GoldenCase = {
   id: string;
-  kind: Extract<MeteredKind, "branch_story" | "commit_explain" | "why" | "compare" | "answer">;
+  kind: Extract<MeteredKind, "branch_story" | "commit_explain" | "why" | "compare" | "answer" | "architecture">;
   /** Human-readable reason this case exists — read when it fails, so write it for that moment. */
   why: string;
   /** Which repo, by owner/name rather than uuid: a uuid is local to one database and a case file is not. */
@@ -99,6 +99,19 @@ export const GOLDEN_CASES: GoldenCase[] = [
     // rather than the model taught to decline.
     subject: "Why did we choose Postgres over MySQL?",
     expect: { expectsRefusal: true },
+  },
+  {
+    id: "architecture-components-are-not-paths",
+    kind: "architecture",
+    why: "Components must be recognisable parts of a running system. A first version emitted 'src/app directory' and 'src/components directory' as diagram boxes — filesystem facts rendered as architecture, which is not what anyone means by the word.",
+    repo: "aaadddi/Branchlume",
+    subject: "",
+    expect: {
+      mentionsAny: ["frontend", "api", "database", "queue"],
+      forbids: ["directory", "src/", "prisma/migrations"],
+      minItems: 2,
+      maxItems: 4,
+    },
   },
   {
     id: "ask-answers-what-history-does-cover",

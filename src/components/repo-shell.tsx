@@ -115,6 +115,12 @@ export async function RepoShell({
                 Changelog{tabCounts.changelog > 0 ? ` (${tabCounts.changelog})` : ""}
               </Link>
             )}
+            <Link
+              href={`/repos/${repo.id}/architecture`}
+              className="text-xs text-muted hover:text-accent-ink dark:hover:text-accent"
+            >
+              Architecture
+            </Link>
             <AskRepo repoId={repo.id} owner={repo.owner} repoName={repo.name} />
           </div>
         </div>

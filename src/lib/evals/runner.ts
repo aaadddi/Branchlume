@@ -19,6 +19,7 @@ import { generateCommitExplanation } from "../commit-explain.ts";
 import { generateCommitWhy } from "../commit-why.ts";
 import { generateBranchCompare } from "../branch-compare.ts";
 import { askRepo } from "../ask.ts";
+import { generateArchitecture } from "../architecture.ts";
 
 export type Failure = { assertion: string; detail: string };
 
@@ -85,6 +86,13 @@ function flatten(kind: GoldenCase["kind"], body: unknown): { text: string; itemC
     }
     case "answer":
       return { text: String(b.answer ?? ""), itemCount: ((b.usedEvidence as number[]) ?? []).length };
+    case "architecture": {
+      const versions = (b.versions as Array<{ label: string; period: string; components: string[]; note: string }>) ?? [];
+      return {
+        text: [b.narrative, ...versions.map((v) => `${v.label} ${v.period} ${v.components.join(" ")} ${v.note}`)].join(" "),
+        itemCount: versions.length,
+      };
+    }
   }
 }
 
@@ -174,6 +182,9 @@ async function runOne(c: GoldenCase, model?: string): Promise<CaseResult> {
         break;
       case "answer":
         body = await askRepo({ repoId: repo.id, question: c.subject, evalMode: true, model });
+        break;
+      case "architecture":
+        body = (await generateArchitecture(repo.id, null, { evalMode: true, model })).body;
         break;
     }
 
