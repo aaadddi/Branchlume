@@ -1,228 +1,185 @@
-# Branchlume — AI Feature Plan
+# Branchlume — the AI layer, as built
 
-> Companion to `ROADMAP.md`, not a replacement. The roadmap sequences *releases*
-> (R0 deploy → R1 digest → R2 beta → R3 risk+launch → R4 platform). This document
-> takes the 13 proposed AI features, says which are worth building, where each one
-> lives in the UI, how it's computed, and which tier it belongs to.
+> This describes what exists, not what was planned. `ROADMAP.md` still sequences
+> releases; this is the reference for how the AI features actually work.
 >
-> Also mirrored in Notion ("AI Feature Plan — 13 Features, Placement, and Tiering",
-> under "AI Change Intelligence"). Keep this file as the version agents read.
+> Also mirrored in Notion ("AI Feature Plan"), which additionally keeps the
+> build log, the open decisions, and the bugs found along the way. This file is
+> the one to trust for how the code behaves.
 
-## 1. The finding that changes the plan
+## 1. The rules that hold everywhere
 
-More of these features are already half-built than they look.
+Four constraints shape every feature below. Breaking one of them is a decision,
+not an oversight, and the two places they are broken say so in the code.
 
-- **`Insight` is already generic** over `subjectType` / `subjectKey` / `kind`, with
-  `inputHash` dedupe and `promptVersion`. Nine of the thirteen features are just
-  **new `InsightKind` values on that table** — no new AI architecture.
-- **`generateBranchDigest()` (`lib/digest.ts`) already does** base→head diff, one
-  Gemini call, citations, caching. Feature 1 (Branch Story) is roughly **70%
-  shipped**.
-- **`risk-signals.ts`, `change-chips.ts`, `change-category.ts` and
-  `agent-attribution.ts`** already are the deterministic layer that features 6, 10
-  and 11 largely consist of.
+1. **No LLM call in a request path.** Enqueue, generate in the worker, poll.
+   *One exception:* `lib/ask.ts`, because asynchronous chat is not chat. It is
+   paid for with bounds — authenticated, one in-flight per user, six a minute, a
+   monthly quota, a 300-character cap, a stated `maxDuration`.
+2. **`Repo.aiEnabled` gates anything that sends code to a provider.** Checked in
+   the worker before a diff is fetched, not just before the call.
+3. **Everything cites.** Uncitable output does not ship. Where the model returns
+   citations, they are *validated* against the real set and dropped if unknown —
+   see `break-risk.ts`, which drops an entire explanation that names a file it
+   was never shown.
+4. **Deterministic first.** Rules detect; the model explains. The model is never
+   the sole detector of anything, and anything computed is free on every plan
+   because it costs nothing to produce.
 
-The rules that must survive everything below, all three from `ROADMAP.md`:
-
-1. **No LLM call ever happens in a request path.** The UI reads rows.
-2. **`Repo.aiEnabled` gates everything** that sends code to a provider.
-3. **Every claim cites a SHA.** Uncitable output doesn't ship.
-
-### The one real blocker
-
-Nothing persists **which files a commit touched**. `api/repos/[id]/commits/chips`
-fetches that on demand, and its header comment argues correctly that a
-per-commit walk at sync time would multiply sync cost. But features 2, 3, 6 (area
-breakdown), 11 and 13 all need file-level history *in Postgres*.
-
-Also missing: **PR bodies and review comments** — named as inputs to features 1
-and 2, and not synced at all today.
-
----
-
-## 2. Phase 0 — the substrate
-
-No new AI. Roughly a week. Everything after it gets cheap. **Do not start with
-Branch Story.**
-
-1. **`PrFile`** — populated inside the existing early-terminating PR walk in
-   `lib/github-sync.ts` (add `files(first:100)` to a query already being made,
-   only for the PRs that walk actually returns). PR-level file attribution answers
-   most retrieval questions on its own.
-2. **`CommitFile`** — written *opportunistically* from `getCommitDetail()`'s
-   existing Redis cache (`lib/commit-detail.ts`). **Never a new per-commit walk** —
-   that's the cost trap the chips route already documents. Backfills naturally as
-   people browse.
-3. **`PullRequest.body` + `PullRequestReview`** (author, state, body, submittedAt).
-   Same walk, same page, near-zero extra cost.
-4. **Extend `InsightKind`**: `branch_story`, `commit_explain`, `why`, `impact`,
-   `compare`, `architecture`, `answer`. Replace the single
-   `DIGEST_PROMPT_VERSION` constant with `PROMPT_VERSIONS: Record<InsightKind, number>`.
-5. **Metering and entitlements** — `User.plan`, `AiUsage(userId, repoId, kind,
-   month, calls, tokensIn/Out)`, `lib/entitlements.ts`. Checked **twice**: at
-   enqueue (so the UI can say "3 of 5 left") and in the worker before the call
-   (authoritative). Plus `Insight.costCents`, which R1 specified and didn't ship.
-6. **`InsightFeedback`** (👍/👎 per insight). Ships with the *first* new kind, not
-   after — it's the seed corn for R3's golden set, and the prompt count is about to
-   go from one to nine.
-
-**Gate:** file rows land for every synced PR. No UI change.
-
----
-
-## 3. The 13 features
-
-| # | Feature | Verdict | Where it lives | LLM cost | Tier |
-|---|---|---|---|---|---|
-| 1 | Branch Story | **Build first** — upgrade of `generateBranchDigest` | Branch card → right panel | 1 call, ~10–80k in | Free, metered |
-| 9 | Explain this messy branch | **Fold into 1** — one extra schema field, same call, no extra cost | Same panel | none | Free |
-| 7 | Commit explanation | Build | Commit drawer, tab 1 | cheapest call in the product | Free, metered |
-| 11 | Test-coverage reasoning | Build — path-aware extension of `large-diff-no-tests` | Risk widget + commit drawer | **none** | Free |
-| 10 | Anomaly detection | Build — deterministic percentiles; model writes one line only when a threshold trips | New dashboard widget | ~0 | Free |
-| 6 | AI contribution analysis | Build — needs `CommitFile` for the area split | Upgrade the attribution widget | ~0 | Free |
-| 8 | What changed between branches | Build — conflict detection is pure compare API, no model | Branch card menu | 1 call | Pro for the narrative |
-| 2 | **Why did this change happen** | **Build second — the killer feature** | Commit drawer, tab 2 | ~5k in | Pro |
-| 3 | Change impact | **Reshape** (§3.1) | Commit drawer, tab 3 | ~1k in | Pro |
-| 4+13 | Repo memory + NL search | **Same feature.** One surface: *Ask* | Header input, not a tab | 10–30k per question | Pro, hard quota |
-| 5 | Architecture evolution | **Defer + reshape**: on-demand, not periodic | `/repos/[id]/architecture` | 50k+ | Pro, late |
-| 12 | What is likely to break | **Defer** — gate on the eval set existing | — | — | Pro, late |
-
-### 3.1 Three reshapes
-
-**Feature 3 — Impact.** "What could this affect" implies static analysis that isn't
-possible without cloning and parsing the repo. Ship the honest version:
-**historical coupling** from `CommitFile` — *"changed alongside
-`api/middleware.ts` in 9 of the last 12 commits."* That's a fact, it's free, and
-it's arguably more useful than an import graph. The model may name the areas; it
-must never invent the edges.
-
-**Feature 5 — Architecture evolution.** Best screenshot on the list, worst
-effort-per-use ratio. A button, not a cron. Trigger candidates deterministically
-(dependency manifest changes, new top-level dirs, new docker-compose services),
-then one call renders the versions.
-
-**Feature 12 — Break prediction.** Deferring is right; make the gate explicit:
-*you cannot ship a predictive claim before you can measure how often it's wrong.*
-Gated on the golden set, not on a date.
-
----
-
-## 4. The visual system
-
-What keeps 13 features from becoming 13 designs.
-
-### 4.1 One component, one anatomy
-
-Every AI block on the page is the same shape:
+## 2. Shape of the pipeline
 
 ```
-[eyebrow: kind · trust level]
-Headline — one sentence, max 20 words
-[chip: 8f42a] [chip: PR #42] [chip: auth.ts]   ← clickable, links to GitHub
-› expandable detail (max 2 sentences — the digest prompt already enforces this)
-────────────────────────────────────────────
-gemini-2.5-flash · 2h ago · Regenerate
+feature module            builds a prompt + JsonSchema
+   └─ lib/insights.ts     runInsight: cache → allowance → credentials → generate → meter
+        └─ lib/llm.ts     provider dispatch (Gemini / OpenAI / Anthropic), tier selection
 ```
 
-### 4.2 Three trust levels, visually distinct
+- **`lib/llm.ts`** is the only place a provider is named. Prompts target a
+  neutral `JsonSchema`, translated per provider at call time. This is what makes
+  bring-your-own-key possible.
+- **`lib/insights.ts`** owns the five steps every kind repeats, plus
+  `KIND_TIERS` (which prompts justify a stronger model) and `evalMode` (the eval
+  runner's read-nothing, charge-nobody, write-nothing path).
+- **Feature modules** differ only in how they build a prompt. If a feature ever
+  needs its own copy of the five steps, that is the bug — `digest.ts` had one and
+  silently missed a model-tier change because of it.
 
-The most important design decision here: features 3, 5 and 12 can destroy trust in
-1, 2 and 7 if they look identical on the page.
+### Caching
 
-| Level | What it is | Visual treatment | Features |
-|---|---|---|---|
-| **Computed** | Deterministic. A fact. | No AI marking at all. Stated plainly. | Risk flags, chips, coupling counts, test gaps, anomaly stats |
-| **Explained** | Model over evidence you can point at | Solid left hairline in `--accent`. Citations mandatory. | Story, why, commit explanation, compare |
-| **Inferred** | Model predicting | **Dashed** left hairline, amber label, hedged verbs. Always "worth reviewing", never "this is a bug". | Impact, break risk |
+Every kind is keyed by something that changes exactly when the answer should:
 
-### 4.3 Reuse the spine that already exists
-
-`components/timeline-list/` already draws a vertical rail with nodes and bezier
-connectors. Extract it as `EvidenceSpine` and it serves three features unchanged:
-
-- **Feature 1, branch journey:** Created → Webhook retry → Scheduler refactor →
-  Database state → Reviewed → Merged
-- **Feature 2, why chain:** PR #42 *"Replace session handling"* → commit 8f42a
-  *"Add refresh token rotation"* → this commit *"Update auth middleware"*
-- **Feature 5, architecture:** v1 → v2 → v3, each node expanding to a diagram
-
-> **Assemble the why-chain in SQL and hand it to the model.** Never let the model
-> pick its own evidence — it narrates a chain you built. That's the difference
-> between "show the evidence" and a citation-shaped hallucination.
-
-Two exceptions to the spine: Impact (3) is a **tree**. Anomaly (10) is a **single
-comparison bar** — this PR against the repo median — not a chart.
-
-### 4.4 Placement map
-
-The repo tab bar was dropped in `a01e926`, so features attach to **existing
-objects**, not new tabs:
-
-- **Branch card** → **Story** opens in the right panel, replacing the commits
-  panel — the same slot branch selection already retargets.
-- **Branch card menu** → *Compare with main* (8).
-- **Commit row** → a **drawer** with three lazily generated tabs: *What changed*
-  (7) / *Why* (2) / *Connected files* (3).
-- **Dashboard** → widgets, via the existing toggle system in
-  `lib/dashboard-widgets.ts`. New *Unusual changes* widget (10); test gaps fold
-  into the risk widget (11); the attribution widget gains the area breakdown (6).
-- **Ask** (4+13) → a persistent input in the repo header, ⌘K-style. Not a tab.
-- **Architecture** (5) → its own route, reached from the header. Pro, and late.
-
----
-
-## 5. Free vs Pro
-
-The gating axis that matches the actual cost structure: **deterministic is free
-forever (it costs nothing); LLM is metered.**
-
-| | Free | Pro — proposed ~$15/user/mo |
+| Kind | Keyed by | Regenerates when |
 |---|---|---|
-| Repos | 2 (keep `FREE_TIER_REPO_LIMIT`) | 10, then a Team tier |
-| Deterministic signals | All, unlimited — risk flags, chips, test gaps, anomaly stats, attribution, coupling | Same |
-| Digest | 24h, on demand | 24h / 7d / 30d, auto-generated on sync |
-| Branch Story | 5 / month | Unmetered within a fair-use token budget |
-| Commit explanation | 10 / month, on demand only | Unmetered within budget |
-| Branch compare | Deterministic diff + conflict list, no narrative | Full narrative |
-| Why-chain, Impact, Architecture | — | Included |
-| Ask | — | Included, with a real quota (~200 questions/mo) |
-| Delivery | In-app only | Email and Slack |
-| Insight retention | 30 days | Unlimited, regenerate on demand |
+| digest | input hash | the window's commits change |
+| branch story | `branch@headSha` | a new commit lands (not on a PR-body edit) |
+| commit explain | the sha | never — a commit is immutable |
+| why | hash of the **rendered evidence** | the chain improves as history fills in |
+| compare | merge base + changed files | either side moves |
+| architecture | hash of the milestone set | a new structural moment appears |
+| break risk | branch + bands + signal codes | the signals change |
+| ask | normalized question | never — same question, same answer |
 
-Two notes:
+The why-chain key is the rendered evidence *string*, not a summary of it, so
+"the model would be asked something different" and "this is a different cache
+entry" cannot drift apart. They did once.
 
-- **Free has to include the aha or nobody converts.** That's why Branch Story and
-  the digest are free-but-metered rather than locked. The quota converts people,
-  not the paywall.
-- **Consider a bring-your-own-key option.** The provider already sits behind one
-  interface (`lib/llm.ts`), so letting a user paste their own Gemini key drops
-  marginal cost to zero for the price-sensitive tier.
+## 3. The features
 
-**Team tier, later:** org repos, seats, a shared `aiEnabled` admin control,
-cross-repo Ask.
+### Branch Story — `lib/branch-story.ts`
+A branch's arc, and whether it drifted from what its PR said it would do. Reads
+the diff, the PR description, and review bodies — the two things a diff cannot
+contain. Feature 9 ("messy branch") is one schema field, not a second call.
+Renders in the Story tab. **quality tier.**
 
----
+### Commit drawer — `commit-explain.ts`, `commit-why.ts`, connected files
+Three tabs on one commit.
+- **What changed** — consequences, never a restatement of the message; a hedged
+  reach band with a reason checkable against the file list. *fast tier.*
+- **Why** — the chain is assembled in **SQL** and handed over; the model only
+  narrates it and reports which nodes it used. Cited nodes render filled,
+  uncited hollow. *quality tier.*
+- **Connected files** — co-change history, entirely deterministic. Copy says
+  "changed alongside", never "depends on", because the second is a claim the
+  data cannot support.
 
-## 6. Build order
+### Unusual changes — `lib/anomalies.ts`
+PRs far larger than their own repo's median. Baseline over all history, flagging
+only the last 30 days. **No model at all** — the area breakdown is arithmetic.
 
-| Phase | Ships | Gate to advance |
+### Attribution — `lib/agent-attribution.ts`, `attribution-passes.ts`
+Who wrote it, where their work lands, and **how much of that is evidence**:
+`verified` (a trailer or known identity), `inferred` (cadence — 5+ commits by
+one author in 30 minutes), or unrecorded. Cadence is a property of a sequence,
+so it runs as a pass after ingest, and only ever promotes `human → inferred`.
+
+### Branch compare — `lib/branch-compare.ts`
+Two compares against the merge base. Files touched on **both** sides are the
+half that decides anything, so they are computed and free; the themed grouping
+is generated. Wording is "changed on both sides", never "conflict".
+
+### Ask — `lib/ask.ts`, `ask-retrieval.ts`
+SQL and keyword retrieval over commit messages, PR bodies, reviews and paths —
+no embeddings, per `ROADMAP.md` R4. Refusal is first-class twice: zero retrieved
+rows answers without a model at all, and non-zero rows still allow "the evidence
+does not cover this" with an empty citation list. **quality tier.**
+
+### Architecture — `lib/architecture.ts`
+Structural milestones computed first (container files, queue, cache, first
+appearance of an area), then grouped into eras by the model. It cannot name a
+component with no first commit. On demand, never scheduled. **quality tier.**
+
+### Break risk — `lib/break-risk.ts`
+Bands computed from rules; the model writes one hedged sentence per flagged
+area and cannot raise a risk or promote a band. Signals render under every band
+always — a band without its reasons is a number asking to be trusted.
+
+## 4. Plans
+
+`PLAN_LIMITS` in `lib/entitlements.ts` is the whole pricing model in one table.
+Repo caps are in `lib/sync-limits.ts`.
+
+| | Free | Pro — $15/user/month |
 |---|---|---|
-| **0** | Substrate: `PrFile`, `CommitFile`, PR bodies + reviews, entitlements, feedback | File rows land for every synced PR. No UI change. |
-| **A** | Branch Story (1+9), test-gap (11), area breakdown (6) | A story tells you something the commit list didn't |
-| **B** | Commit explanation (7), anomaly (10), the commit drawer | The drawer is the thing you open by reflex |
-| **C** | Why (2), coupling (3), compare (8) | Every why-answer's evidence chain survives being checked by hand |
-| **D** | Ask (4+13), billing live | Someone pays |
-| **E** | Architecture (5), break prediction (12) | The golden set exists and both score on it |
+| Repos | 5 | 25 |
+| Deterministic signals | All, unlimited | All, unlimited |
+| Digests | 30/mo | Unlimited |
+| Branch stories | 5/mo | Unlimited |
+| Commit explanations | 10/mo | Unlimited |
+| Branch compares | 3/mo | Unlimited |
+| Why, Impact, Break risk, Architecture, Ask | Computed half only | Included |
 
-**The failure mode to watch:** phases A–C add **seven prompts** to a codebase that
-has one today, with no eval harness. That's why `InsightFeedback` sits in Phase 0,
-and why 12 waits for the golden set to be real.
+Two rules worth knowing:
 
----
+- **A user's own API key lifts the quotas but not the gates.** Quotas exist
+  because inference costs money, so someone paying their own way should not be
+  counted. Pro-only features are a tier boundary, not a cost one — if a key
+  lifted both, Pro would buy nothing. One function: `ownKeyLifts`.
+- **Pro-only features still show their computed half on free.** The evidence
+  chain, the coupling counts, the risk bands. That half costs nothing to
+  produce, so charging for it would be arbitrary, and it shows a free user
+  exactly what they are missing.
 
-## 7. Open decision
+Checked twice: at enqueue so the UI can refuse instantly, and in the worker
+immediately before the call, which is the check that protects the bill.
 
-**Ask (4+13) is the first feature that fights the "no LLM in a request path"
-rule.** Async chat is a bad product. Recommendation: carve an explicit, bounded
-exception — authenticated, rate-limited, one in-flight request per user — rather
-than pretend a chat can be a BullMQ job. Decide before Phase D starts, not during.
+## 5. Evals
+
+```bash
+npm run eval                    # all cases
+npm run eval -- --only=why      # one kind, or an id substring
+npm run eval -- --model=<id>    # one prompt set against another model
+npm run eval -- --candidates    # thumbs-down verdicts waiting to become cases
+```
+
+Nine cases, each from a failure actually observed rather than invented. Exits
+non-zero on any failure. The runner calls the **same** generators production
+calls, in `evalMode`.
+
+Assertions are strings and counts, never an LLM judge — a failing case is then a
+fact rather than a second model's opinion. Refusal is detected structurally
+where the schema provides it (an empty citation list) rather than by matching
+prose, because prose varies by model and a marker list written against one
+model mis-scored another's perfectly good refusal.
+
+**When a case fails, three things could be wrong, and it is usually not the
+prompt.** In order of what has actually happened here:
+
+1. **The case has rotted.** The Redis refusal case broke because syncing PR
+   bodies gave the history a real answer, making refusal wrong.
+2. **The assertion is too narrow.** A refusal marker list written against Flash
+   mis-scored a Pro refusal.
+3. **The prompt regressed.** Real, and it does happen — banned words have leaked
+   three times.
+
+## 6. Known-soft
+
+Honest about what is judgement rather than measurement:
+
+- **Risk weights** are ordered by instinct. Nothing calibrated them. The
+  feedback loop exists to fix this and needs real verdicts.
+- **Free-tier quotas** are shaped to feel generous, not measured.
+- **OpenAI and Anthropic paths** typecheck and follow current SDK docs but have
+  never been run — there are no keys in the dev environment. Only Gemini is
+  verified.
+- **Cadence inference** fires on zero of this repo's commits by design. Its
+  proof is six synthetic cases, not real data.

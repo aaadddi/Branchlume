@@ -97,7 +97,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
     } satisfies RiskResponse);
   }
 
-  const allowance = userId ? await checkAllowance(userId, "impact") : null;
+  const allowance = userId ? await checkAllowance(userId, "break_risk") : null;
   return NextResponse.json({
     areas,
     clean: false,
@@ -126,7 +126,7 @@ export async function POST(request: NextRequest, ctx: RouteContext<"/api/repos/[
   if (!branch) return NextResponse.json({ error: "branch is required" }, { status: 400 });
   if (!repo.aiEnabled) return NextResponse.json({ error: "AI is not enabled for this repo" }, { status: 403 });
 
-  const allowance = await checkAllowance(userId, "impact");
+  const allowance = await checkAllowance(userId, "break_risk");
   if (!allowance.allowed) {
     return NextResponse.json(
       {

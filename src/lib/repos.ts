@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { enqueueRepoSync } from "@/lib/queue";
-import { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
+import { REPO_LIMITS, type SyncActionResult } from "@/lib/sync-limits";
 
 export { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
 
@@ -198,8 +198,15 @@ export async function addRepoForUser(
   // meant to free up room, not just pause syncing while still occupying a
   // slot.
   if (!alreadyHasAccess) {
-    const syncedCount = await prisma.repoAccess.count({ where: { userId, repo: { archivedAt: null } } });
-    if (syncedCount >= FREE_TIER_REPO_LIMIT) {
+    // Plan-aware now that a paid tier exists. This read the free cap
+    // unconditionally when `free` was the only plan, which would have quietly
+    // capped a paying account at the free number — the kind of bug that only
+    // shows up as a support ticket from the one person who paid.
+    const [syncedCount, account] = await Promise.all([
+      prisma.repoAccess.count({ where: { userId, repo: { archivedAt: null } } }),
+      prisma.user.findUnique({ where: { id: userId }, select: { plan: true } }),
+    ]);
+    if (syncedCount >= REPO_LIMITS[account?.plan ?? "free"]) {
       return { ok: false, error: "limit_reached" };
     }
   }

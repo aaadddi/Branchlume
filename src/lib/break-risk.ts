@@ -307,7 +307,10 @@ export async function generateBreakRisk(
   const { body, cached } = await runInsight<{ areas: Array<{ area: string; explanation: string }> }>({
     repoId,
     kind: "break_risk",
-    meteredAs: "impact",
+    // Its own bucket rather than borrowing `impact`. They answer adjacent
+    // questions, but a metering table where one kind is counted under another
+    // kind's name is a table nobody can read six months later.
+    meteredAs: "break_risk",
     subjectType: "branch_risk",
     subjectKey: riskSubjectKey(branchName, areas),
     promptVersion: BREAK_RISK_PROMPT_VERSION,

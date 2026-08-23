@@ -22,6 +22,7 @@ const KIND_LABELS: Record<MeteredKind, string> = {
   compare: "Branch comparisons",
   why: "Why this changed",
   impact: "Change impact",
+  break_risk: "Break risk",
   architecture: "Architecture evolution",
   answer: "Ask this repo",
 };

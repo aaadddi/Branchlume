@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useState, useTransition } from "react";
-import { FREE_TIER_REPO_LIMIT, type SyncActionResult } from "@/lib/sync-limits";
+import { FREE_TIER_REPO_LIMIT, REPO_LIMITS, type SyncActionResult } from "@/lib/sync-limits";
 
 type GithubRepo = {
   owner: string;
@@ -16,7 +16,9 @@ type GithubRepo = {
 type FetchState = "idle" | "loading" | "loaded" | "error";
 
 const SYNC_ERROR_MESSAGES: Record<Extract<SyncActionResult, { ok: false }>["error"], string> = {
-  limit_reached: `You've hit the free plan's limit of ${FREE_TIER_REPO_LIMIT} synced repos. Remove one to add another — more room is coming with a premium plan.`,
+  // No longer promises a premium plan is "coming" — there is one, with a
+  // stated number, so the message can say what to do about it.
+  limit_reached: `You've hit the free plan's limit of ${FREE_TIER_REPO_LIMIT} synced repos. Remove one to add another, or upgrade to Pro for ${REPO_LIMITS.pro}.`,
   unauthenticated: "Sign in to sync a repo.",
   invalid_input: "That doesn't look like a GitHub repo — try owner/repo or a full URL.",
 };

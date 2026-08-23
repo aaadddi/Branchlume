@@ -22,6 +22,7 @@ export const METERED_KINDS = [
   "commit_explain",
   "why",
   "impact",
+  "break_risk",
   "compare",
   "architecture",
   "answer",
@@ -50,6 +51,7 @@ export const PLAN_LIMITS: Record<Plan, Record<MeteredKind, Limit>> = {
     // reads worse than not offering it.
     why: 0,
     impact: 0,
+    break_risk: 0,
     architecture: 0,
     answer: 0,
   },
@@ -60,6 +62,7 @@ export const PLAN_LIMITS: Record<Plan, Record<MeteredKind, Limit>> = {
     compare: null,
     why: null,
     impact: null,
+    break_risk: null,
     architecture: null,
     answer: null,
   },
