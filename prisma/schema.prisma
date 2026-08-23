@@ -80,6 +80,7 @@ model Repo {
   insights     Insight[]
   digests      Digest[]
   reads        RepoRead[]
+  commitFiles  CommitFile[]
 
   @@unique([owner, name])
   // Serves resync-scan-worker.ts's scanForDueRepos() query directly — it
@@ -124,6 +125,17 @@ enum AuthorKind {
   bot
 }
 
+// How a commit's authorKind was arrived at.
+enum AttributionConfidence {
+  // A `Co-Authored-By` trailer, a known agent login, or a bot identity. Stated,
+  // not deduced — the commit says what wrote it.
+  verified
+  // Deduced from cadence: a burst of commits too fast and too regular to be
+  // hand-authored. Real signal, but circumstantial, and it must never be
+  // presented with the same confidence as a trailer.
+  inferred
+}
+
 model Event {
   id              String      @id @default(uuid())
   repoId          String      @map("repo_id")
@@ -146,6 +158,15 @@ model Event {
   // commits on a human's behalf shows up here, not in author.
   committerLogin  String?     @map("committer_login")
   authorKind      AuthorKind? @map("author_kind")
+  // How much the authorKind above is actually worth.
+  //
+  // The attribution widget reports "72% agent-written" as a fact, and it is
+  // only a fact for commits carrying hard evidence. Recording the difference is
+  // what lets the UI say how much of that number is evidence and how much is a
+  // guess — and it is the honest answer to the "verified / inferred / unknown"
+  // split the product spec asks for. Null means unclassified, which is a third
+  // thing again: not evidence, not a guess, just never looked at.
+  attributionConfidence AttributionConfidence? @map("attribution_confidence")
   // Which agent, when authorKind is `agent` — "Claude", "Copilot", "Devin".
   agentName       String?     @map("agent_name")
   createdAt       DateTime    @default(now()) @map("created_at")
@@ -286,11 +307,50 @@ model PullRequest {
   // reviewDecision, which is the single rolled-up verdict and says nothing
   // about who reached it.
   reviewers      String[]     @default([]) @map("reviewers")
+  // The PR description, truncated at ingest (PR_BODY_LIMIT in github-sync.ts).
+  // Synced specifically for Branch Story: the description is where the author
+  // states intent, which is the one thing a diff can never show. Truncated
+  // rather than stored whole because a PR template can run to thousands of
+  // characters of checklists that say nothing.
+  body           String?
   syncedAt       DateTime     @default(now()) @map("synced_at")
+
+  reviews PullRequestReview[]
 
   @@unique([repoId, number])
   @@index([repoId, state])
   @@map("pull_requests")
+}
+
+// What reviewers actually said, one row per reviewer's most recent review
+// (GitHub's latestReviews). Distinct from PullRequest.reviewers, which is just
+// the logins, and from reviewDecision, which is the single rolled-up verdict:
+// neither carries the text, and the text is the point — "approved but the retry
+// path worries me" is a fact about the branch that exists nowhere else.
+//
+// Its own table rather than a Json column on PullRequest, even though it is
+// always read alongside its PR: review bodies are a search target for the
+// planned "why did this change happen" and repo-search features
+// (AI-FEATURES.md), and those want a real text column to index, not a JSON path.
+//
+// Refreshed in full per PR on every sync, same mutable-snapshot approach as
+// PullRequest itself — deleted and re-inserted rather than diffed, because a
+// review can be dismissed and there is no stable id worth tracking for that.
+model PullRequestReview {
+  id            String      @id @default(uuid())
+  pullRequestId String      @map("pull_request_id")
+  pullRequest   PullRequest @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  authorLogin   String?     @map("author_login")
+  // GitHub's own review state: APPROVED | CHANGES_REQUESTED | COMMENTED |
+  // DISMISSED | PENDING. Stored as-is, never branched on — same reasoning as
+  // GithubAppInstallation.accountType.
+  state         String
+  // Truncated at ingest, like PullRequest.body.
+  body          String?
+  submittedAt   DateTime?   @map("submitted_at")
+
+  @@index([pullRequestId])
+  @@map("pull_request_reviews")
 }
 
 enum IssueState {
@@ -323,10 +383,69 @@ model Issue {
   @@map("issues")
 }
 
+// Which files a commit touched. The backbone of "connected files" and "why did
+// this change happen" (AI-FEATURES.md features 3 and 2): both answer questions
+// about a file's history across commits, which nothing in this schema could
+// express before — Event stores messages, never paths.
+//
+// Populated OPPORTUNISTICALLY, never by a dedicated walk. GitHub's cheap
+// commit-history sync carries no per-file data; only GET /commits/{sha} does,
+// one call per commit, which is exactly the unbounded per-commit cost the
+// change-chips route already refuses to pay at sync time. So rows are written
+// whenever a file list is in hand for another reason (a commit opened in the
+// UI, an explanation generated) plus a small per-sync backfill budget, and the
+// table fills in over time instead of in one burst.
+//
+// Rows are immutable once written: a commit's file list cannot change.
+model CommitFile {
+  id        String @id @default(uuid())
+  repoId    String @map("repo_id")
+  repo      Repo   @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  sha       String
+  path      String
+  status    String
+  additions Int    @default(0)
+  deletions Int    @default(0)
+
+  @@unique([repoId, sha, path])
+  // Serves the co-change query directly: "which commits touched this path".
+  @@index([repoId, path])
+  @@map("commit_files")
+}
+
 // --- AI change intelligence (ROADMAP.md R1) ---
 
 enum InsightKind {
   digest
+  // The narrative of one branch end to end (AI-FEATURES.md feature 1). Stored
+  // as an Insight with subjectType "branch" and the branch name as subjectKey,
+  // with no Digest row: a Digest is a *window* of history, and a branch is a
+  // bounded unit of work rather than a recency question.
+  branch_story
+  // One commit explained (AI-FEATURES.md feature 7): what it changed, why, and
+  // how far it reaches. subjectType "commit", subjectKey the sha — which is
+  // immutable, so unlike every other kind this one never needs invalidating.
+  commit_explain
+  // Why a change happened (AI-FEATURES.md feature 2). The evidence chain is
+  // assembled in SQL; the model only narrates what it is handed.
+  why
+  // Which areas a change is likely to reach (feature 3). The coupling graph
+  // itself is deterministic — this kind covers only the sentence naming them.
+  impact
+  // How one branch differs from its base (feature 8). The conflict detection is
+  // deterministic; this kind covers only the themed grouping on top of it.
+  compare
+  // What a change might break (feature 12). The bands are computed; this kind
+  // covers only the sentence explaining signals a rule already raised.
+  break_risk
+  // How the system's shape changed over time (feature 5). subjectKey is a hash
+  // of the milestone set, so it regenerates only when a NEW structural moment
+  // lands — ordinary commits change nothing about it.
+  architecture
+  // An answer to a free-text question about the repository (features 4 + 13).
+  // subjectKey is a hash of the normalized question, so the same question asked
+  // twice — by the same person or a teammate — is answered once.
+  answer
 }
 
 // One stored LLM output. Deliberately generic over what it describes
@@ -355,7 +474,8 @@ model Insight {
   tokensOut     Int         @default(0) @map("tokens_out")
   createdAt     DateTime    @default(now()) @map("created_at")
 
-  digests Digest[]
+  digests  Digest[]
+  feedback InsightFeedback[]
 
   @@unique([repoId, subjectType, subjectKey, kind, promptVersion])
   @@index([repoId, createdAt])
@@ -455,6 +575,42 @@ model RepoRead {
   @@map("repo_reads")
 }
 
+// One person's verdict on one generated insight.
+//
+// The point is not a satisfaction score. The prompt count in this app went from
+// one to nine in a single session with no way to tell whether any edit made
+// things better, and the eval golden set (ROADMAP.md R3) needs real judgements
+// about real outputs to be seeded from. A thumbs-down with a note is one row of
+// that set; without this table the set has to be written from imagination.
+//
+// It is also the gate on the two features deliberately not built yet
+// (architecture evolution, break prediction): both make claims that are wrong
+// often enough to need measuring, and measuring starts here.
+//
+// Per user, not per repo: two people can reasonably disagree about whether a
+// summary was useful, and averaging that away loses the disagreement, which is
+// the interesting part.
+model InsightFeedback {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  insightId String   @map("insight_id")
+  insight   Insight  @relation(fields: [insightId], references: [id], onDelete: Cascade)
+  helpful   Boolean
+  // Optional free text, only ever prompted for on a thumbs-down. "It was
+  // wrong" is a data point; "it cited a PR that has nothing to do with this"
+  // is a test case.
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, insightId])
+  // Serves "show me everything people marked unhelpful", which is the query the
+  // golden set is actually built from.
+  @@index([insightId])
+  @@map("insight_feedback")
+}
+
 // --- Auth.js (NextAuth v5) adapter models ---
 // GitHub OAuth login only; access tokens live in Account.access_token,
 // encrypted at rest via Postgres column encryption / pgcrypto in production.
@@ -462,12 +618,26 @@ model RepoRead {
 // system — see GithubAppInstallation / GithubAppUserAuth below, and
 // repos.installation_id.
 
+// What a user is entitled to. Deterministic insights (risk flags, chips,
+// coupling, attribution) are free on every plan forever because they cost
+// nothing to produce — only LLM output is metered. See lib/entitlements.ts for
+// the actual limits, and AI-FEATURES.md §5 for why the line falls there.
+//
+// No billing integration exists yet: this column is flipped by hand (Prisma
+// Studio) during development. That is deliberate — the entitlement layer has to
+// work and be enforced before there is any point charging for it.
+enum Plan {
+  free
+  pro
+}
+
 model User {
   id            String    @id @default(uuid())
   name          String?
   email         String?   @unique
   emailVerified DateTime? @map("email_verified")
   image         String?
+  plan          Plan      @default(free)
 
   accounts         Account[]
   sessions         Session[]
@@ -476,8 +646,74 @@ model User {
   dashboardWidgets DashboardWidget[]
   repoReads        RepoRead[]
   riskFlagReviews  RiskFlagReview[]
+  llmKey           UserLlmKey?
+  aiUsage          AiUsage[]
+  insightFeedback  InsightFeedback[]
 
   @@map("users")
+}
+
+// A user's own model-provider key. One per user, not one per provider: this is
+// "which account pays for my insights", and a second key would only ever be a
+// second answer to a question that has one.
+//
+// The key is a live credential belonging to someone else — it is never returned
+// to the client and never logged. `keyHint` (last 4 characters) exists so the
+// settings page can show *which* key is stored without reading it back, the
+// same shape GitHub uses for its own tokens. In production this column is
+// encrypted at rest alongside Account.access_token and
+// GithubAppUserAuth.accessToken; it is not a new class of secret, just a new
+// instance of one the app already holds.
+model UserLlmKey {
+  userId    String   @id @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // "gemini" | "openai" | "anthropic" — LlmProvider in lib/llm.ts. Stored as a
+  // string rather than an enum because the set is owned by that module (which
+  // the worker imports without Prisma) and adding a provider shouldn't need a
+  // migration.
+  provider  String
+  apiKey    String   @map("api_key")
+  keyHint   String   @map("key_hint")
+  // Null means "that provider's default model". Lets a user on their own key
+  // pick a bigger model than the one we'd default them to, since they're paying.
+  model     String?
+  // Cleared on the first 401/403 from the provider, so the UI can say "your key
+  // stopped working" instead of silently falling back and billing us.
+  lastError String?  @map("last_error")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user_llm_keys")
+}
+
+// Monthly LLM spend per user, per insight kind. The unit is a calendar month
+// because that is the unit a quota is stated in ("5 branch stories a month").
+//
+// Written after a call succeeds, and read *before* the next one — the enqueue
+// path reads it so the UI can say "3 of 5 left" without a queue round-trip, and
+// the worker reads it again immediately before spending, which is the check
+// that actually protects the bill. A cached insight (inputHash hit) costs
+// nothing and is deliberately not recorded here: it never reached a provider.
+//
+// Rows for a user on their own key are still written — the quota stops applying
+// (they're paying), but "how much did this cost" stays answerable either way.
+model AiUsage {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // "YYYY-MM", UTC. A string rather than a date because it is only ever
+  // grouped and compared for equality, never ordered as a range.
+  month     String
+  kind      String
+  ownKey    Boolean  @default(false) @map("own_key")
+  calls     Int      @default(0)
+  tokensIn  Int      @default(0) @map("tokens_in")
+  tokensOut Int      @default(0) @map("tokens_out")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, month, kind, ownKey])
+  @@index([userId, month])
+  @@map("ai_usage")
 }
 
 // Per-user dashboard customization. Absence of a row for a given (userId,

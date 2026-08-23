@@ -1,0 +1,16 @@
+-- Re-run the PR snapshot backfill on every repo, so the body and review
+-- columns added in the previous migration actually get filled.
+--
+-- Both are empty for every PR already synced, and the steady-state walk
+-- terminates early at the first PR older than lastSyncedAt — so without this,
+-- an existing repo would only pick up a body for PRs that happen to be touched
+-- again, and Branch Story would read stated intent from a history with holes
+-- in it. Resetting the flag makes the next sync walk the full PR history once.
+--
+-- Same migration path the timeline_contributors_and_pr_backfill migration
+-- already used, affordable for the same reason: the backfill walk is paginated
+-- and cursored, so a re-walk costs one full pass, not one pass per sync.
+--
+-- Its own migration rather than appended to the schema change above, because
+-- that one is already applied and editing it would break Prisma's checksum.
+UPDATE "repos" SET "pr_snapshot_backfill_done" = false, "pr_snapshot_cursor" = NULL;

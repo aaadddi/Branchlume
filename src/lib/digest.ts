@@ -1,15 +1,19 @@
 // The Overnight Digest (ROADMAP.md R1): turn a window of a repo's history
 // into a few plain-English narratives a human can read in under a minute.
 //
-// Single Gemini call, deliberately. Map-reduce (summarize each PR, then
+// A SINGLE model call, deliberately. Map-reduce (summarize each PR, then
 // summarize the summaries) exists to work around small context windows; a
-// night of agent commits fits in Gemini's whole, so the extra machinery would
-// buy nothing here and cost a round of fidelity. Revisit in R2 if cost data
-// says otherwise.
-import { createHash } from "node:crypto";
-import { Type, type Schema } from "@google/genai";
+// night of agent commits fits in a modern context window whole, so the extra
+// machinery would buy nothing here and cost a round of fidelity. Revisit in R2
+// if cost data says otherwise.
+//
+// Which provider actually runs it is lib/llm.ts's business, not this file's —
+// the prompt and its schema are provider-neutral (JsonSchema, not any one
+// SDK's type) so the same digest can be produced on the app's key or a user's
+// own Gemini/OpenAI/Anthropic key.
 import { prisma } from "./prisma.ts";
-import { generateJson } from "./llm.ts";
+import { type JsonSchema } from "./llm.ts";
+import { runInsight, hashInput } from "./insights.ts";
 import { fetchRangeDiff, renderDiffForPrompt } from "./diffs.ts";
 import { detectRiskSignals, type RiskFlag } from "./risk-signals.ts";
 import { getOctokit } from "./github-sync.ts";
@@ -39,46 +43,46 @@ export type DigestBody = {
 
 export type { RiskFlag };
 
-const RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
+const RESPONSE_SCHEMA: JsonSchema = {
+  type: "object",
   properties: {
     headline: {
-      type: Type.STRING,
+      type: "string",
       description:
-        "ONE short sentence (max ~20 words) for the whole window. Plain terms. Do not list every area touched — name the most significant change.",
+        "ONE short sentence (max ~20 words) for the whole window. Plain terms. Do not list every area touched — name the most significant change. Must not contain the words comprehensive, robust, significantly, various, or enhanced.",
     },
     narratives: {
-      type: Type.ARRAY,
+      type: "array",
       description: "Themes of work, most significant first. Never one per commit.",
       items: {
-        type: Type.OBJECT,
+        type: "object",
         properties: {
           title: {
-            type: Type.STRING,
+            type: "string",
             description:
               "Short scannable label, MAX 8 WORDS, no trailing period. It is read in a collapsed list, so it must stand alone, e.g. 'Auth moved from JWTs to DB sessions'.",
           },
           summary: {
-            type: Type.STRING,
+            type: "string",
             description:
               "AT MOST 2 sentences. What changed and the one consequence that matters. Only shown when the reader expands the topic, so lead with the part they could not get from the commit message. No lists, no restating the title.",
           },
           commitShas: {
-            type: Type.ARRAY,
+            type: "array",
             description: "Full SHAs of every commit in this theme. Required — this is the citation.",
-            items: { type: Type.STRING },
+            items: { type: "string" },
           },
           files: {
-            type: Type.ARRAY,
+            type: "array",
             description: "Most relevant file paths touched, at most 5.",
-            items: { type: Type.STRING },
+            items: { type: "string" },
           },
         },
         required: ["title", "summary", "commitShas", "files"],
       },
     },
     minorNote: {
-      type: Type.STRING,
+      type: "string",
       description:
         "One line collapsing trivial commits (dependency bumps, formatting, typos), e.g. '+19 commits of dependency bumps and formatting.' Empty string if there were none.",
     },
@@ -96,6 +100,7 @@ Your job is comprehension, not review. Rules:
 - Be BRIEF. Titles are scanned in a collapsed list; summaries are at most two sentences. Density over completeness — a reader who wants everything can read the diff. Do not enumerate every file or feature touched.
 - Never invent a change you cannot see in the diff. If patches were omitted, reason only from the file list and say so.
 - Plain language. No marketing tone, no praise, no filler.
+- NEVER use these words, in any field: comprehensive, robust, seamless, powerful, significantly, various, enhanced, improved, leverage. They describe nothing. Say what changed, or how much. This rule has been broken before — check your output against it before returning.
 - Put every commit into exactly one narrative, or account for it in minorNote.
 - Some entries are "Merge pull request #N from owner/branch-name" commits — these mark a PR boundary and carry no code of their own. If a narrative corresponds to a specific PR, include that merge commit's own sha in commitShas alongside the real commits, so the PR (and its source branch) stays identifiable. Never invent a PR or branch name that is not literally present in a commit line.`;
 
@@ -123,11 +128,6 @@ Combined diff for this window:
 ${diffText}`;
 }
 
-/** Stable across re-runs: identical inputs must produce an identical hash so the Insight unique key can dedupe them. */
-function hashInput(prompt: string): string {
-  return createHash("sha256").update(prompt).digest("hex");
-}
-
 /**
  * Shared by both digest paths (time-windowed and per-branch): risk-flag the
  * diff, build the prompt, reuse a cached Insight or pay for a fresh one, and
@@ -138,6 +138,9 @@ function hashInput(prompt: string): string {
 async function runDigestPipeline(params: {
   repo: { id: string; owner: string; name: string; installationId: string | null };
   digestId: string;
+  /** Who asked, and therefore whose key pays and whose quota is charged. Null for scheduled work. */
+  userId: string | null;
+  evalOpts?: { evalMode?: boolean; model?: string };
   /** Everything shown to the model — commits AND merges, so a merge's "from owner/branch" text is visible for citation. */
   promptCommits: PromptCommit[];
   /** What the UI calls "N commits" — real commits only, so a merge-structural row never inflates the displayed count. */
@@ -146,8 +149,8 @@ async function runDigestPipeline(params: {
   headSha: string;
   windowStart: Date;
   windowEnd: Date;
-}): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[] }> {
-  const { repo, digestId, promptCommits, commitCount, baseSha, headSha, windowStart, windowEnd } = params;
+}): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[]; body?: DigestBody }> {
+  const { repo, digestId, userId, promptCommits, commitCount, baseSha, headSha, evalOpts = {} } = params;
 
   const token = await resolveSyncToken(repo);
   if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
@@ -160,47 +163,33 @@ async function runDigestPipeline(params: {
   const prompt = buildPrompt(`${repo.owner}/${repo.name}`, promptCommits, renderDiffForPrompt(diff));
   const inputHash = hashInput(prompt);
 
-  const existing = await prisma.insight.findUnique({
-    where: {
-      repoId_subjectType_subjectKey_kind_promptVersion: {
-        repoId: repo.id,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-      },
-    },
+  // Routed through runInsight rather than calling generateJson directly.
+  //
+  // This module predates that helper and kept its own copy of the same five
+  // steps — cache lookup, allowance check, credentials, generate, meter — which
+  // then quietly drifted: when per-kind model tiers landed, every other kind
+  // picked up its tier and the digest did not, because the tier is applied
+  // inside runInsight. The digest is the product's founding feature and was the
+  // one prompt silently left on the fast model.
+  //
+  // Duplicated logic does not stay duplicated; it stays until it diverges.
+  const { insightId, body } = await runInsight<DigestBody>({
+    repoId: repo.id,
+    kind: "digest",
+    meteredAs: "digest",
+    subjectType: "window",
+    subjectKey: inputHash,
+    promptVersion: DIGEST_PROMPT_VERSION,
+    prompt,
+    schema: RESPONSE_SCHEMA,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    userId,
+    ...evalOpts,
   });
 
-  let insightId: string;
-  if (existing) {
-    insightId = existing.id;
-  } else {
-    const result = await generateJson<DigestBody>({
-      prompt,
-      schema: RESPONSE_SCHEMA,
-      systemInstruction: SYSTEM_INSTRUCTION,
-    });
-    const created = await prisma.insight.create({
-      data: {
-        repoId: repo.id,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-        model: result.model,
-        inputHash,
-        body: result.data as object,
-        tokensIn: result.tokensIn,
-        tokensOut: result.tokensOut,
-      },
-    });
-    insightId = created.id;
-    console.log(
-      `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
-        `${commitCount} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.model})`
-    );
-  }
+  // Eval runs write nothing, so there is no Digest row to update and no status
+  // to report — just the body the assertions read.
+  if (evalOpts.evalMode) return { digestId, status: "ready", riskFlags, body };
 
   await prisma.digest.update({
     where: { id: digestId },
@@ -260,7 +249,8 @@ export class DigestError extends Error {}
 export async function generateDigestForWindow(
   repoId: string,
   windowStart: Date,
-  windowEnd: Date
+  windowEnd: Date,
+  userId: string | null = null
 ): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) {
@@ -312,6 +302,7 @@ export async function generateDigestForWindow(
   return runDigestPipeline({
     repo,
     digestId: digest.id,
+    userId,
     promptCommits: allEvents,
     commitCount: commits.length,
     baseSha,
@@ -337,8 +328,10 @@ export async function generateDigestForWindow(
  */
 export async function generateBranchDigest(
   repoId: string,
-  branchName: string
-): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
+  branchName: string,
+  userId: string | null = null,
+  evalOpts: { evalMode?: boolean; model?: string } = {}
+): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[]; body?: DigestBody }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) {
     throw new DigestError(`AI is not enabled for ${repo.owner}/${repo.name}`);
@@ -389,11 +382,13 @@ export async function generateBranchDigest(
   return runDigestPipeline({
     repo,
     digestId: digest.id,
+    userId,
     promptCommits: commits,
     commitCount: commits.length,
     baseSha: branch.baseSha,
     headSha: branch.headSha,
     windowStart,
     windowEnd,
+    evalOpts,
   });
 }

@@ -5,6 +5,7 @@ import { BranchThumbnail, type ThumbnailBranch } from "@/components/branch-thumb
 import { StatusPill, type SyncStatus } from "@/components/status-pill";
 import { RepoSyncPoller } from "@/components/repo-sync-poller";
 import { relativeTime } from "@/lib/format";
+import { AskRepo } from "@/components/ask-repo";
 
 /** What section of a repo is currently open — still needed to pick the Changelog count/link below and to know when we're already on it. */
 type RepoTab = "timeline" | "changelog" | "contributors" | "issues";
@@ -102,14 +103,26 @@ export async function RepoShell({
               its own "View all" link to the full page), so the only route
               that bar was the sole way to reach is Changelog. That stays
               reachable here instead of restoring a whole nav row for it. */}
-          {activeTab !== "changelog" && (
+          {/* Ask lives in the header, not in a tab. The tab bar was removed on
+              purpose, and a question is something you ask from wherever you
+              are rather than a place you navigate to. */}
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            {activeTab !== "changelog" && (
+              <Link
+                href={`/repos/${repo.id}/changelog`}
+                className="text-xs text-muted hover:text-accent-ink dark:hover:text-accent"
+              >
+                Changelog{tabCounts.changelog > 0 ? ` (${tabCounts.changelog})` : ""}
+              </Link>
+            )}
             <Link
-              href={`/repos/${repo.id}/changelog`}
-              className="ml-auto shrink-0 text-xs text-muted hover:text-accent-ink dark:hover:text-accent"
+              href={`/repos/${repo.id}/architecture`}
+              className="text-xs text-muted hover:text-accent-ink dark:hover:text-accent"
             >
-              Changelog{tabCounts.changelog > 0 ? ` (${tabCounts.changelog})` : ""}
+              Architecture
             </Link>
-          )}
+            <AskRepo repoId={repo.id} owner={repo.owner} repoName={repo.name} />
+          </div>
         </div>
       </div>
       {children}

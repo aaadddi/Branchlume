@@ -466,6 +466,26 @@ export type PullRequestSnapshot = {
   checkStatus: "success" | "failure" | "pending" | null;
   mergedByLogin: string | null;
   reviewers: string[];
+  body: string | null;
+  reviews: Array<{ authorLogin: string | null; state: string; body: string | null; submittedAt: Date | null }>;
+};
+
+/**
+ * PR descriptions and review bodies are stored to give Branch Story the one
+ * thing a diff can't show — stated intent — but a PR template can be thousands
+ * of characters of checklist that says nothing, and every one of these
+ * characters is eventually a prompt token. Cap at ingest rather than at prompt
+ * build time, so the cost is paid once and the database doesn't hold text no
+ * feature will ever read.
+ */
+const PR_BODY_LIMIT = 4000;
+const REVIEW_BODY_LIMIT = 2000;
+
+const truncate = (text: string | null | undefined, limit: number): string | null => {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  return trimmed.length > limit ? `${trimmed.slice(0, limit)}\n[truncated]` : trimmed;
 };
 
 type PullRequestSnapshotPage = {
@@ -491,7 +511,15 @@ type PullRequestSnapshotPage = {
         reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
         labels: { nodes: Array<{ name: string }> };
         mergedBy: { login: string } | null;
-        latestReviews: { nodes: Array<{ author: { login: string } | null }> };
+        body: string | null;
+        latestReviews: {
+          nodes: Array<{
+            author: { login: string } | null;
+            state: string;
+            body: string | null;
+            submittedAt: string | null;
+          }>;
+        };
         commits: {
           nodes: Array<{
             commit: {
@@ -574,11 +602,15 @@ export async function fetchPullRequests(
               mergedBy {
                 login
               }
+              body
               latestReviews(first: 10) {
                 nodes {
                   author {
                     login
                   }
+                  state
+                  body
+                  submittedAt
                 }
               }
               commits(last: 1) {
@@ -645,6 +677,18 @@ export async function fetchPullRequests(
       reviewers: [
         ...new Set(pr.latestReviews.nodes.map((r) => r.author?.login).filter((l): l is string => !!l)),
       ],
+      body: truncate(pr.body, PR_BODY_LIMIT),
+      // A review with no body is a bare approve click — it carries a verdict
+      // (already in reviewDecision/reviewers) and nothing else, so it is not
+      // worth a row or a prompt line.
+      reviews: pr.latestReviews.nodes
+        .filter((r) => truncate(r.body, REVIEW_BODY_LIMIT) !== null)
+        .map((r) => ({
+          authorLogin: r.author?.login ?? null,
+          state: r.state,
+          body: truncate(r.body, REVIEW_BODY_LIMIT),
+          submittedAt: r.submittedAt ? new Date(r.submittedAt) : null,
+        })),
     };
   });
 

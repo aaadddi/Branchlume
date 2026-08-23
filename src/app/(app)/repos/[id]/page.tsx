@@ -13,6 +13,7 @@ import { DigestWidget } from "@/components/dashboard/digest-widget";
 import { BranchDigestPicker } from "@/components/dashboard/branch-digest-picker";
 import { getDigestsForUser, getDigestableBranches, getBranchDigest } from "@/lib/digest-queries";
 import { enqueueDigest, enqueueBranchDigest } from "@/lib/queue";
+import { checkAllowance } from "@/lib/entitlements";
 import { digestWindow, isDigestPeriod, type DigestPeriod } from "@/lib/digest";
 import { revalidatePath } from "next/cache";
 
@@ -43,13 +44,16 @@ async function generateRepoDigestAction(formData: FormData) {
   if (!repo || !repo.aiEnabled) return;
   if (!(await userCanReadRepo(repo, session.user.id))) return;
 
+  const allowance = await checkAllowance(session.user.id, "digest");
+  if (!allowance.allowed) return;
+
   const branch = formData.get("branch") as string | null;
   if (branch) {
-    await enqueueBranchDigest(repoId, branch);
+    await enqueueBranchDigest(repoId, branch, session.user.id);
   } else {
     const rawPeriod = formData.get("period") as string | null;
     const { windowStart, windowEnd } = digestWindow(isDigestPeriod(rawPeriod ?? undefined) ? (rawPeriod as DigestPeriod) : "24h");
-    await enqueueDigest(repoId, windowStart, windowEnd);
+    await enqueueDigest(repoId, windowStart, windowEnd, session.user.id);
   }
   revalidatePath(`/repos/${repoId}`);
 }

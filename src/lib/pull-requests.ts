@@ -30,6 +30,8 @@ export async function upsertPullRequests(repoId: string, prs: PullRequestSnapsho
           checkStatus: pr.checkStatus,
           mergedByLogin: pr.mergedByLogin,
           reviewers: pr.reviewers,
+          body: pr.body,
+          reviews: { create: pr.reviews },
         },
         update: {
           title: pr.title,
@@ -50,6 +52,12 @@ export async function upsertPullRequests(repoId: string, prs: PullRequestSnapsho
           checkStatus: pr.checkStatus,
           mergedByLogin: pr.mergedByLogin,
           reviewers: pr.reviewers,
+          body: pr.body,
+          // Replaced wholesale rather than diffed: a review can be dismissed
+          // or superseded, GitHub's latestReviews is already "one per reviewer,
+          // most recent", and there is no id worth tracking across syncs. Same
+          // mutable-snapshot reasoning as the PR row itself.
+          reviews: { deleteMany: {}, create: pr.reviews },
           syncedAt: new Date(),
         },
       })

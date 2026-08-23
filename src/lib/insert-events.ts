@@ -29,6 +29,7 @@ export async function insertEvents(repoId: string, events: NormalizedEvent[]) {
         committerLogin: e.committerLogin ?? null,
         authorKind: attribution?.authorKind ?? null,
         agentName: attribution?.agentName ?? null,
+        attributionConfidence: attribution?.confidence ?? null,
       };
     }),
     skipDuplicates: true,

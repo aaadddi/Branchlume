@@ -19,7 +19,12 @@ const STATUS_DOT: Record<SyncedRepo["status"], string> = {
 const COLLAPSE_COOKIE = "sidebar-collapsed";
 const COLLAPSE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 year — read server-side by (app)/layout.tsx
 
-type SidebarUser = { name: string | null | undefined; email: string | null | undefined; image: string | null | undefined };
+type SidebarUser = {
+  name: string | null | undefined;
+  email: string | null | undefined;
+  image: string | null | undefined;
+  plan: "free" | "pro";
+};
 
 export function AppSidebar({
   user,
@@ -177,7 +182,14 @@ export function AppSidebar({
       <div className="flex items-center border-t border-border p-3">
         {user ? (
           <div className="min-w-0 flex-1">
-            <UserMenu name={user.name} email={user.email} image={user.image} signOutAction={signOutAction} collapsed={collapsed} />
+            <UserMenu
+              name={user.name}
+              email={user.email}
+              image={user.image}
+              plan={user.plan}
+              signOutAction={signOutAction}
+              collapsed={collapsed}
+            />
           </div>
         ) : collapsed ? (
           <Link

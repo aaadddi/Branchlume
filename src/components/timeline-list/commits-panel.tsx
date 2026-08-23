@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { COMMITS_PAGE_SIZE } from "@/lib/timeline-rows";
 import type { ChipTotal } from "@/lib/change-chips";
+import { CommitDrawer } from "./commit-drawer";
 
 /** One commit's chips + total lines changed — see /api/repos/[id]/commits/chips. */
 type CommitMeta = { chips: ChipTotal[]; additions: number; deletions: number };
@@ -102,6 +103,13 @@ export function CommitsPanel({
   const [loading, setLoading] = useState(selectedBranch !== null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  /** The commit whose drawer is open, or null. Holds the row's own data so the drawer's header renders instantly. */
+  const [openCommit, setOpenCommit] = useState<{
+    sha: string;
+    message: string;
+    author: string | null;
+    timestamp: string | null;
+  } | null>(null);
 
   // Feature-branch commits were never part of the bulk sync (only the default
   // branch's history is), so they're fetched on selection. The route caches
@@ -223,6 +231,7 @@ export function CommitsPanel({
   }, [repoId, visibleShas]);
 
   return (
+    <>
     <section className="flex flex-col rounded-2xl border border-border bg-surface p-4 shadow-card">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
         <div className="flex flex-wrap items-baseline gap-2">
@@ -266,7 +275,14 @@ export function CommitsPanel({
             {pageRows.map((c, i) => {
               const meta = c.sha ? metaBySha[c.sha] : undefined;
               return (
-                <li key={c.sha ?? `${safePage}:${i}`} className="flex items-start gap-2.5 py-2" style={{ minHeight: ROW_H }}>
+                <li
+                  key={c.sha ?? `${safePage}:${i}`}
+                  // -mx-2/px-2 so the hover surface extends past the text into
+                  // the panel's own padding, which is what makes it read as a
+                  // row rather than a highlighted paragraph.
+                  className="group relative -mx-2 flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-surface-sunken has-[:focus-visible]:bg-surface-sunken"
+                  style={{ minHeight: ROW_H }}
+                >
                   {c.avatar ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={c.avatar} alt={c.author ?? ""} className="mt-0.5 h-5 w-5 shrink-0 rounded-full object-cover" />
@@ -276,9 +292,23 @@ export function CommitsPanel({
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs text-foreground" title={c.message}>
+                    {/* The stretched-link pattern: one button in the
+                        accessibility tree, but its ::after covers the whole
+                        row, so the click target is the row rather than a line
+                        of text. Anything that must stay separately clickable
+                        (the sha link) sits above it on z-10. */}
+                    <button
+                      type="button"
+                      disabled={!c.sha}
+                      onClick={() => {
+                        const sha = c.sha;
+                        if (sha) setOpenCommit({ sha, message: c.message, author: c.author, timestamp: c.timestamp });
+                      }}
+                      title={c.sha ? "Explain this commit" : c.message}
+                      className="block w-full truncate text-left text-xs text-foreground after:absolute after:inset-0 after:content-[''] enabled:group-hover:text-accent-ink dark:enabled:group-hover:text-accent"
+                    >
                       {c.message}
-                    </p>
+                    </button>
                     {/* Chips and lines-changed sit right after the sha on
                         this same line, not on a row of their own — every
                         chip is shown in full (no "+N" cutoff), so this line
@@ -292,7 +322,7 @@ export function CommitsPanel({
                           href={`https://github.com/${owner}/${repoName}/commit/${c.sha}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="font-mono hover:text-accent-ink dark:hover:text-accent"
+                          className="relative z-10 font-mono hover:text-accent-ink dark:hover:text-accent"
                         >
                           {c.sha.slice(0, 7)}
                         </a>
@@ -314,6 +344,22 @@ export function CommitsPanel({
                       ))}
                     </p>
                   </div>
+
+                  {/* Always present, not hover-only: a control the reader has
+                      to discover by hovering is a control most readers never
+                      find. Muted until the row is hovered. */}
+                  {c.sha && (
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 self-center text-muted-faint transition-colors group-hover:text-accent"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      aria-hidden
+                    >
+                      <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
                 </li>
               );
             })}
@@ -355,5 +401,19 @@ export function CommitsPanel({
         </>
       )}
     </section>
+
+      {openCommit && (
+        <CommitDrawer
+          repoId={repoId}
+          owner={owner}
+          repoName={repoName}
+          sha={openCommit.sha}
+          message={openCommit.message}
+          author={openCommit.author}
+          timestamp={openCommit.timestamp}
+          onClose={() => setOpenCommit(null)}
+        />
+      )}
+    </>
   );
 }

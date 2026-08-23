@@ -38,21 +38,23 @@ export function ActivityWidget({ events }: { events: ActivityEvent[] }) {
         <p className="py-2 text-sm text-muted-faint">Nothing synced yet.</p>
       ) : (
         events.map((e) => (
-          <div key={e.id} className="flex items-start gap-2.5 border-t border-border py-2 text-sm first:border-t-0">
+          <div key={e.id} className="flex items-start gap-2.5 border-t border-border py-1.5 text-xs first:border-t-0">
             <span
               className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
               style={{ backgroundColor: repoIconColor(`${e.owner}/${e.name}`) }}
             />
             <div className="min-w-0 flex-1">
-              <span className="text-foreground">
+              {/* One line, truncated. Unbounded, this sentence wrapped on
+                  almost every row and doubled the widget's height. */}
+              <span className="block truncate text-foreground">
                 {e.authorName ?? e.authorLogin ?? "Someone"} {EVENT_VERB[e.type] ?? "updated"}{" "}
                 <Link href={`/repos/${e.repoId}`} className="font-medium hover:underline">
                   {e.owner}/{e.name}
                 </Link>
               </span>
-              {e.messageSummary && <p className="truncate text-xs text-muted-faint">{e.messageSummary}</p>}
+              {e.messageSummary && <p className="truncate text-[11px] text-muted-faint">{e.messageSummary}</p>}
             </div>
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-faint">{relativeTime(e.timestamp)}</span>
+            <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-faint">{relativeTime(e.timestamp)}</span>
           </div>
         ))
       )}

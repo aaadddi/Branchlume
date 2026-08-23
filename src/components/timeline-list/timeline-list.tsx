@@ -5,6 +5,9 @@ import type { TimelineBranchDTO } from "@/lib/timeline-branches";
 import { TIMELINE_WINDOW_SIZE } from "@/lib/timeline-rows";
 import { BranchCard } from "./branch-card";
 import { CommitsPanel, type MainCommit } from "./commits-panel";
+import { BranchStoryPanel } from "./branch-story-panel";
+import { BranchComparePanel } from "./branch-compare-panel";
+import { BranchRiskPanel } from "./branch-risk-panel";
 
 type Filter = "all" | "open" | "merged";
 
@@ -171,6 +174,12 @@ export function TimelineList({
   const [windowStart, setWindowStart] = useState(0);
   /** Which branch the commits panel is showing; null = the default branch. */
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
+  /**
+   * Which view the right column shows for a selected branch. Only meaningful
+   * while one is selected — the default branch has commits but no story, since
+   * a story is about a bounded piece of work rather than a repo's mainline.
+   */
+  const [panel, setPanel] = useState<"commits" | "story" | "vs main" | "risk">("commits");
 
   /**
    * Rows by absolute position, filling in as they're fetched — the track the
@@ -231,6 +240,12 @@ export function TimelineList({
   const filtering = query.trim().length > 0 || filter !== "all";
   const maxStart = Math.max(0, total - TIMELINE_WINDOW_SIZE);
   const start = Math.min(windowStart, maxStart);
+
+  // The selected branch's palette slot, so the story panel's spine matches the
+  // card that opened it. Falls back to 0 when the branch is outside the loaded
+  // window — the row exists, its color just hasn't been fetched yet.
+  const selectedColorIndex =
+    loaded.find((b) => b?.name === selectedBranch)?.colorIndex ?? 0;
   const windowRows = Array.from({ length: TIMELINE_WINDOW_SIZE }, (_, i) => loaded[start + i]);
 
   const step = (direction: "up" | "down") => {
@@ -428,17 +443,67 @@ export function TimelineList({
             is what still separated the panel's top edge from the first card's
             after the grid rows were matched up. */}
         <div className="mt-8 min-w-0 lg:col-start-2 lg:row-start-2 lg:mt-0 lg:pt-1.5">
-          <CommitsPanel
-            key={selectedBranch ?? "__default__"}
-            repoId={repoId}
-            owner={owner}
-            repoName={repoName}
-            defaultBranchLabel={defaultBranchLabel}
-            mainCommits={mainCommits}
-            mainCommitsTotal={mainCommitsTotal}
-            selectedBranch={selectedBranch}
-            onClearBranch={() => setSelectedBranch(null)}
-          />
+          {/* The switch appears only with a branch selected: it would offer a
+              story for the default branch otherwise, which has none to tell. */}
+          {selectedBranch && (
+            <div className="mb-2 flex gap-1" role="tablist">
+              {(["commits", "story", "vs main", "risk"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={panel === tab}
+                  onClick={() => setPanel(tab)}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium capitalize transition-colors"
+                  style={
+                    panel === tab
+                      ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }
+                      : { color: "var(--muted)" }
+                  }
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {selectedBranch && panel === "story" ? (
+            <BranchStoryPanel
+              key={selectedBranch}
+              repoId={repoId}
+              owner={owner}
+              repoName={repoName}
+              branch={selectedBranch}
+              colorIndex={selectedColorIndex}
+            />
+          ) : selectedBranch && panel === "risk" ? (
+            <BranchRiskPanel key={selectedBranch} repoId={repoId} branch={selectedBranch} />
+          ) : selectedBranch && panel === "vs main" ? (
+            <BranchComparePanel
+              key={selectedBranch}
+              repoId={repoId}
+              owner={owner}
+              repoName={repoName}
+              branch={selectedBranch}
+            />
+          ) : (
+            <CommitsPanel
+              key={selectedBranch ?? "__default__"}
+              repoId={repoId}
+              owner={owner}
+              repoName={repoName}
+              defaultBranchLabel={defaultBranchLabel}
+              mainCommits={mainCommits}
+              mainCommitsTotal={mainCommitsTotal}
+              selectedBranch={selectedBranch}
+              onClearBranch={() => {
+                setSelectedBranch(null);
+                // Reset, or the next branch selected would open on whichever
+                // tab the previous one happened to be left on.
+                setPanel("commits");
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

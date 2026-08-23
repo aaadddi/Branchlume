@@ -162,15 +162,33 @@ if (process.env.NODE_ENV !== "production")
 
 // --- Insight generation (ROADMAP.md R1) ---
 
+/**
+ * `userId` is who asked, which is who pays: their own API key runs the call if
+ * they have one, and the quota is counted against them (lib/entitlements.ts).
+ * Nullable because not every insight has a person behind it — a scheduled
+ * digest has a repo but no clicker, and runs on the deployment's own key.
+ *
+ * It is NOT part of the job id: two users asking for the same window want the
+ * same digest, and the second one should collapse onto the first job rather
+ * than pay for a duplicate. Whoever got there first is billed; the inputHash
+ * cache means the second pays nothing either way.
+ */
 export type InsightJobData =
   | {
       kind: "window";
       repoId: string;
+      userId: string | null;
       /** ISO strings, not Dates — BullMQ round-trips job data through JSON. */
       windowStart: string;
       windowEnd: string;
     }
-  | { kind: "branch"; repoId: string; branch: string };
+  | { kind: "branch"; repoId: string; userId: string | null; branch: string }
+  | { kind: "story"; repoId: string; userId: string | null; branch: string }
+  | { kind: "explain"; repoId: string; userId: string | null; sha: string }
+  | { kind: "why"; repoId: string; userId: string | null; sha: string }
+  | { kind: "compare"; repoId: string; userId: string | null; branch: string }
+  | { kind: "architecture"; repoId: string; userId: string | null }
+  | { kind: "risk"; repoId: string; userId: string | null; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -230,13 +248,126 @@ async function enqueueInsightJob(jobId: string, data: InsightJobData): Promise<{
   return { enqueued: true };
 }
 
-export async function enqueueDigest(repoId: string, windowStart: Date, windowEnd: Date): Promise<{ enqueued: boolean }> {
+export async function enqueueDigest(
+  repoId: string,
+  windowStart: Date,
+  windowEnd: Date,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
   const windowStartIso = windowStart.toISOString();
   const windowEndIso = windowEnd.toISOString();
   const jobId = insightJobId(repoId, windowStartIso, windowEndIso);
-  return enqueueInsightJob(jobId, { kind: "window", repoId, windowStart: windowStartIso, windowEnd: windowEndIso });
+  return enqueueInsightJob(jobId, {
+    kind: "window",
+    repoId,
+    userId,
+    windowStart: windowStartIso,
+    windowEnd: windowEndIso,
+  });
 }
 
-export async function enqueueBranchDigest(repoId: string, branch: string): Promise<{ enqueued: boolean }> {
-  return enqueueInsightJob(branchInsightJobId(repoId, branch), { kind: "branch", repoId, branch });
+/**
+ * Job id is keyed by head sha, matching the insight's own subject key: two
+ * people asking for the same branch at the same commit collapse onto one job,
+ * and a new commit is a genuinely different job rather than a no-op dedupe
+ * against the previous one.
+ */
+export async function enqueueBranchStory(
+  repoId: string,
+  branch: string,
+  headSha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchStoryJobId(repoId, branch, headSha), { kind: "story", repoId, userId, branch });
+}
+
+/**
+ * Keyed by head sha as well as branch, so a new commit is a genuinely different
+ * job rather than a no-op dedupe against the previous one.
+ *
+ * Same sanitising as the helpers above, for the same reason stated there:
+ * BullMQ reserves `:` as its own key separator and rejects a custom id
+ * containing one. Slashes and dots go too — branch names are full of them.
+ */
+export const branchStoryJobId = (repoId: string, branch: string, headSha: string) =>
+  `${repoId}-story-${branch}-${headSha}`.replace(/[:./]/g, "-");
+
+/**
+ * Whether a job for these exact inputs is still in flight. The story UI has no
+ * status row of its own (unlike Digest) — an insight either exists or does not
+ * — so "generating" is answered by the queue itself rather than by a column
+ * that would have to be kept in sync with it.
+ */
+export async function insightJobState(jobId: string): Promise<"pending" | "failed" | null> {
+  const job = await insightQueue.getJob(jobId);
+  if (!job) return null;
+  const state = await job.getState();
+  if (state === "failed") return "failed";
+  if (state === "completed") return null;
+  return "pending";
+}
+
+/**
+ * A commit is immutable, so its job id needs no version component — the same
+ * sha is always the same work, and repeated clicks collapse onto one job.
+ */
+export async function enqueueCommitExplanation(
+  repoId: string,
+  sha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(commitExplainJobId(repoId, sha), { kind: "explain", repoId, userId, sha });
+}
+
+export const commitExplainJobId = (repoId: string, sha: string) => `${repoId}-explain-${sha}`;
+
+export async function enqueueCommitWhy(
+  repoId: string,
+  sha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(commitWhyJobId(repoId, sha), { kind: "why", repoId, userId, sha });
+}
+
+export const commitWhyJobId = (repoId: string, sha: string) => `${repoId}-why-${sha}`;
+
+export async function enqueueBranchCompare(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchCompareJobId(repoId, branch), { kind: "compare", repoId, userId, branch });
+}
+
+/** Sanitised like the other job ids — BullMQ rejects `:` and branch names are full of `/`. */
+export const branchCompareJobId = (repoId: string, branch: string) =>
+  `${repoId}-compare-${branch}`.replace(/[:./]/g, "-");
+
+export async function enqueueArchitecture(
+  repoId: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(architectureJobId(repoId), { kind: "architecture", repoId, userId });
+}
+
+/** One per repo: the subject is the whole repository, so two people asking collapse onto one job. */
+export const architectureJobId = (repoId: string) => `${repoId}-architecture`;
+
+export async function enqueueBreakRisk(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(breakRiskJobId(repoId, branch), { kind: "risk", repoId, userId, branch });
+}
+
+export const breakRiskJobId = (repoId: string, branch: string) =>
+  `${repoId}-risk-${branch}`.replace(/[:./]/g, "-");
+
+export async function enqueueBranchDigest(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchInsightJobId(repoId, branch), { kind: "branch", repoId, userId, branch });
 }
