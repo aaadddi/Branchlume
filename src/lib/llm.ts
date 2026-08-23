@@ -23,20 +23,53 @@ export function isLlmProvider(v: string | null | undefined): v is LlmProvider {
 }
 
 /**
- * Per-provider default model. Overridable by env so a model rename doesn't need
- * a deploy — the same reason the Gemini default was already an env read.
+ * Two tiers, because the prompts in this app are not one kind of work.
  *
- * These are deliberately different tiers, because "cheap enough to run on every
- * commit" means something different per provider. Gemini Flash is the app's own
- * default (see ROADMAP.md §2: Flash for per-unit summaries, promote to Pro only
- * where quality visibly demands it). The other two only ever run on a user's own
- * key, so the default there leans toward quality rather than our margin.
+ * `fast` is for short, mechanical output where the shape matters more than the
+ * prose: a hedged sentence built from signals already computed, a themed
+ * grouping of a file list. `quality` is for long-form reasoning a person reads
+ * closely and would notice being wrong — a branch's arc, why a change happened,
+ * an answer to a typed question.
+ *
+ * Which prompt gets which is in lib/insights.ts, next to the kinds themselves.
  */
-export const DEFAULT_MODELS: Record<LlmProvider, string> = {
-  gemini: process.env.GEMINI_MODEL ?? "gemini-2.5-flash",
-  openai: process.env.OPENAI_MODEL ?? "gpt-5.4-mini",
-  anthropic: process.env.ANTHROPIC_MODEL ?? "claude-opus-5",
+export type ModelTier = "fast" | "quality";
+
+/**
+ * Per-provider models for each tier, all env-overridable so a model can be
+ * swapped, or an experiment run, without a deploy.
+ *
+ * Gemini's `fast` deliberately stays on 2.5-flash rather than a newer release:
+ * every golden-set case was validated against it, and changing the baseline and
+ * the tiering in one move would make a regression impossible to attribute.
+ * Newer models are worth adopting — measure them with `npm run eval --model=`
+ * first, which is what that flag exists for.
+ */
+export const TIER_MODELS: Record<LlmProvider, Record<ModelTier, string>> = {
+  gemini: {
+    fast: process.env.GEMINI_MODEL ?? "gemini-2.5-flash",
+    quality: process.env.GEMINI_MODEL_QUALITY ?? "gemini-2.5-pro",
+  },
+  openai: {
+    fast: process.env.OPENAI_MODEL ?? "gpt-5.4-mini",
+    quality: process.env.OPENAI_MODEL_QUALITY ?? "gpt-5.4",
+  },
+  anthropic: {
+    fast: process.env.ANTHROPIC_MODEL ?? "claude-haiku-4-5",
+    quality: process.env.ANTHROPIC_MODEL_QUALITY ?? "claude-opus-5",
+  },
 };
+
+/** The model when no tier is stated. Fast, because the cheap kinds are the high-volume ones. */
+export const DEFAULT_MODELS: Record<LlmProvider, string> = {
+  gemini: TIER_MODELS.gemini.fast,
+  openai: TIER_MODELS.openai.fast,
+  anthropic: TIER_MODELS.anthropic.fast,
+};
+
+export function modelForTier(provider: LlmProvider, tier: ModelTier | undefined): string {
+  return tier ? TIER_MODELS[provider][tier] : DEFAULT_MODELS[provider];
+}
 
 const ENV_KEYS: Record<LlmProvider, string> = {
   gemini: "GEMINI_API_KEY",

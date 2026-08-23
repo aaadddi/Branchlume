@@ -11,10 +11,37 @@
 // Relative .ts imports, not @/ aliases: reachable from the standalone worker.
 import { createHash } from "node:crypto";
 import { prisma } from "./prisma.ts";
-import { generateJson, LlmAuthError, type JsonSchema } from "./llm.ts";
+import { generateJson, modelForTier, LlmAuthError, type JsonSchema, type ModelTier } from "./llm.ts";
 import { resolveLlmCredentials, markLlmKeyFailed } from "./llm-credentials.ts";
 import { checkAllowance, recordUsage, type MeteredKind } from "./entitlements.ts";
 import type { InsightKind } from "../generated/prisma/client.js";
+
+/**
+ * Which prompts justify a stronger model, and which do not.
+ *
+ * The split is by the SHAPE of the output, not by how important the feature
+ * feels. A prompt whose job is to pick a few labels or restate given signals in
+ * one hedged sentence is doing classification — the schema constrains it, the
+ * facts are already computed, and a bigger model mostly costs more. A prompt
+ * asked to read a whole diff and notice that a branch drifted from its stated
+ * intent is doing reasoning a reader will notice being wrong.
+ *
+ * Kept beside the kinds rather than in llm.ts, which knows about providers and
+ * should not need to know what a branch story is.
+ */
+export const KIND_TIERS: Record<InsightKind, ModelTier> = {
+  // Long-form reasoning over a full diff or a body of evidence, read closely.
+  digest: "quality",
+  branch_story: "quality",
+  why: "quality",
+  answer: "quality",
+  architecture: "quality",
+  // Short, constrained, or built from facts that are already decided.
+  commit_explain: "fast",
+  compare: "fast",
+  impact: "fast",
+  break_risk: "fast",
+};
 
 /** A stated precondition failing — AI disabled, no key, nothing to summarize. No backoff fixes any of these. */
 export class InsightError extends Error {}
@@ -120,7 +147,9 @@ export async function runInsight<T>(params: {
       schema: params.schema,
       systemInstruction: params.systemInstruction,
       credentials,
-      model: params.model,
+      // An explicit model wins — that is the eval runner comparing two models
+      // on one prompt. Otherwise the kind picks its tier.
+      model: params.model ?? modelForTier(credentials.provider, KIND_TIERS[kind]),
     });
   } catch (err) {
     // Their key, their problem to fix — but only if it was theirs. Flagging the

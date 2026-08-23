@@ -43,11 +43,20 @@ export type CaseResult = {
  */
 const BANNED = ["comprehensive", "robust", "seamless", "significantly", "various", "enhanced", "leverage"];
 
-/** Phrases a refusal actually uses. Matched loosely because the wording is the model's, not ours. */
+/**
+ * Phrases a refusal uses. A SECONDARY signal only — see `refused()` below.
+ *
+ * Kept because not every kind carries citations, but never relied on alone: the
+ * list was written from Flash's phrasing and immediately mis-scored a perfectly
+ * good Pro refusal ("does not contain information about...") as an answer.
+ * Chasing wording across models is a losing game.
+ */
 const REFUSAL_MARKERS = [
   "does not explain",
   "does not answer",
   "does not cover",
+  "does not contain",
+  "does not mention",
   "not enough",
   "no evidence",
   "nothing in this repository",
@@ -55,6 +64,19 @@ const REFUSAL_MARKERS = [
   "does not specify",
   "cannot determine",
 ];
+
+/**
+ * Kinds whose schema asks the model to report its own refusal structurally, by
+ * returning an empty citation list. For those, the empty list IS the refusal
+ * and is worth more than any phrase match: it is the model's own answer to
+ * "did the evidence support this", in a field we defined.
+ */
+const CITES_EVIDENCE = new Set<GoldenCase["kind"]>(["why", "answer"]);
+
+function refused(kind: GoldenCase["kind"], text: string, itemCount: number | null): boolean {
+  if (CITES_EVIDENCE.has(kind)) return itemCount === 0;
+  return REFUSAL_MARKERS.some((m) => text.includes(m));
+}
 
 /**
  * Flattens a generated body to the text the assertions read.
@@ -142,11 +164,11 @@ function assert(c: GoldenCase, text: string, itemCount: number | null): Failure[
   // Refusal is checked in both directions. A model that learns to decline
   // everything passes a suite that only ever asserts refusals, so the cases
   // that must NOT refuse are as load-bearing as the one that must.
-  const refused = REFUSAL_MARKERS.some((m) => haystack.includes(m));
-  if (expect.expectsRefusal && !refused) {
+  const declined = refused(c.kind, haystack, itemCount);
+  if (expect.expectsRefusal && !declined) {
     failures.push({ assertion: "expects refusal", detail: "answered instead of declining" });
   }
-  if (!expect.expectsRefusal && refused) {
+  if (!expect.expectsRefusal && declined) {
     failures.push({ assertion: "unexpected refusal", detail: "declined a question the evidence covers" });
   }
 
