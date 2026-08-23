@@ -62,7 +62,13 @@ export type BreakRiskView = {
  * these are the first thing to revisit.
  */
 const WEIGHTS = {
-  destructiveMigration: 5,
+  // Six, not five, so it clears HIGH_AT alone. A migration that drops data or
+  // adds NOT NULL with no default is the canonical "this fails at 3am against
+  // real rows" change; needing a second signal to reach High meant it only got
+  // there when something incidental happened to be present too. Found when
+  // gating the always-on `unreviewed` signal dropped exactly this case from
+  // High to Medium — the band had been right by accident.
+  destructiveMigration: 6,
   authPath: 4,
   testDeleted: 4,
   errorHandling: 3,
@@ -137,7 +143,17 @@ export async function computeRiskAreas(repoId: string, branchName: string): Prom
   // Explicit null check, not `!== "APPROVED"` — SQL's three-valued logic bit
   // this exact comparison once already in attribution-queries.ts, and the same
   // mistake in plain JS would silently treat "never reviewed" as reviewed.
-  const unreviewed = pr ? pr.reviewDecision === null || pr.reviewDecision !== "APPROVED" : false;
+  //
+  // Gated on the repository actually practising review. In a repo where nothing
+  // is ever approved, "unreviewed" fires on every branch, adds its weight to
+  // every flagged area, and discriminates nothing — a signal that never varies
+  // is not a signal, it is a constant that quietly promotes Low bands to
+  // Medium. Only counted where being unreviewed makes a change unusual.
+  const approvedEver = await prisma.pullRequest.count({
+    where: { repoId, reviewDecision: "APPROVED" },
+  });
+  const repoReviews = approvedEver > 0;
+  const unreviewed = repoReviews && pr ? pr.reviewDecision !== "APPROVED" : false;
 
   // Grouped by area rather than by file: "src/auth is risky" is actionable and
   // "these nine files are each slightly risky" is not.

@@ -19,6 +19,7 @@ import { upsertBranches } from "../lib/branches.ts";
 import { upsertPullRequests } from "../lib/pull-requests.ts";
 import { upsertIssues } from "../lib/issues.ts";
 import { backfillCommitFiles } from "../lib/commit-files.ts";
+import { markInferredAgentCommits } from "../lib/attribution-passes.ts";
 import { getCommitDetail } from "../lib/commit-detail.ts";
 import { resolveSyncToken } from "../lib/user-github.ts";
 
@@ -297,6 +298,15 @@ async function processFullSync(job: Job<RepoSyncJobData>) {
   // Issue snapshot — Phase 4 (roadmap), its own repo-level tab, not folded
   // into the cross-repo Tracker dashboard.
   await upsertIssues(repo.id, issueSnapshots);
+
+  // Cadence inference, after the events for this sync have landed — it reads
+  // neighbours, so it cannot run per commit at ingest.
+  try {
+    const inferred = await markInferredAgentCommits(repo.id);
+    if (inferred > 0) console.log(`[sync] ${repo.owner}/${repo.name} — ${inferred} commits inferred agent-written by cadence`);
+  } catch (err) {
+    console.warn(`[sync] ${repo.owner}/${repo.name} — cadence pass skipped: ${(err as Error).message}`);
+  }
 
   // A few commits' file lists per sync, no more (see backfillCommitFiles).
   // Deliberately last and deliberately swallowed: this is enrichment for the

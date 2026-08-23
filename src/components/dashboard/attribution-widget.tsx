@@ -40,6 +40,30 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
             {stats.agent} of {stats.total} commits on the default branch {rangeLabel}
           </p>
 
+          {/* How much of that number is evidence. Shown right under the
+              headline rather than in a detail section, because a percentage
+              that is partly deduced should never be read without knowing
+              which part. */}
+          {stats.agent > 0 && (
+            <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+              {stats.confidence.verified > 0 && (
+                <span style={{ color: "var(--success)" }} title="Stated by the commit itself: a Co-Authored-By trailer or a known agent identity">
+                  {stats.confidence.verified} verified
+                </span>
+              )}
+              {stats.confidence.inferred > 0 && (
+                <span style={{ color: "var(--warning)" }} title="Deduced from commit cadence — circumstantial, not stated">
+                  {stats.confidence.inferred} inferred from cadence
+                </span>
+              )}
+              {stats.confidence.unknown > 0 && (
+                <span className="text-muted-faint" title="Classified before confidence was recorded">
+                  {stats.confidence.unknown} unrecorded
+                </span>
+              )}
+            </p>
+          )}
+
           {/* Single stacked bar rather than four stat tiles — the story here is
               proportion, and a bar shows it without four numbers to compare. */}
           <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-sunken">

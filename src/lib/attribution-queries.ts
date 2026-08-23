@@ -23,6 +23,14 @@ export type AttributionStats = {
    */
   areas: Array<{ area: string; agent: number; human: number; total: number }>;
   areaCoverage: { commitsWithFiles: number; commitsTotal: number };
+  /**
+   * How much of the agent number is evidence and how much is deduction.
+   *
+   * "72% agent-written" is only a fact for commits that said so. Reporting the
+   * split is what keeps the headline honest without discarding the cadence
+   * signal, which is real and would otherwise be invisible.
+   */
+  confidence: { verified: number; inferred: number; unknown: number };
 };
 
 /**
@@ -47,6 +55,7 @@ export async function getAttributionForUser(userId: string, since: Date | null):
     agent: 0, human: 0, bot: 0, unclassified: 0, total: 0,
     agents: [], mergedPRs: 0, mergedWithoutApproval: 0,
     areas: [], areaCoverage: { commitsWithFiles: 0, commitsTotal: 0 },
+    confidence: { verified: 0, inferred: 0, unknown: 0 },
   };
   if (repoIds.length === 0) return empty;
 
@@ -56,10 +65,15 @@ export async function getAttributionForUser(userId: string, since: Date | null):
     ...(since ? { timestamp: { gte: since } } : {}),
   };
 
-  const [byKind, byAgent, mergedPRs, mergedWithoutApproval] = await Promise.all([
+  const [byKind, byAgent, byConfidence, mergedPRs, mergedWithoutApproval] = await Promise.all([
     prisma.event.groupBy({ by: ["authorKind"], where: commitWhere, _count: { _all: true } }),
     prisma.event.groupBy({
       by: ["agentName"],
+      where: { ...commitWhere, authorKind: "agent" },
+      _count: { _all: true },
+    }),
+    prisma.event.groupBy({
+      by: ["attributionConfidence"],
       where: { ...commitWhere, authorKind: "agent" },
       _count: { _all: true },
     }),
@@ -147,5 +161,13 @@ export async function getAttributionForUser(userId: string, since: Date | null):
     mergedWithoutApproval,
     areas,
     areaCoverage: { commitsWithFiles, commitsTotal },
+    confidence: {
+      verified: byConfidence.find((r) => r.attributionConfidence === "verified")?._count._all ?? 0,
+      inferred: byConfidence.find((r) => r.attributionConfidence === "inferred")?._count._all ?? 0,
+      // Agent-classified with no confidence recorded: rows written before this
+      // column existed. Honestly different from either tier, and the backfill
+      // script is what shrinks it.
+      unknown: byConfidence.find((r) => r.attributionConfidence === null)?._count._all ?? 0,
+    },
   };
 }

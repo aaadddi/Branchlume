@@ -125,6 +125,17 @@ enum AuthorKind {
   bot
 }
 
+// How a commit's authorKind was arrived at.
+enum AttributionConfidence {
+  // A `Co-Authored-By` trailer, a known agent login, or a bot identity. Stated,
+  // not deduced — the commit says what wrote it.
+  verified
+  // Deduced from cadence: a burst of commits too fast and too regular to be
+  // hand-authored. Real signal, but circumstantial, and it must never be
+  // presented with the same confidence as a trailer.
+  inferred
+}
+
 model Event {
   id              String      @id @default(uuid())
   repoId          String      @map("repo_id")
@@ -147,6 +158,15 @@ model Event {
   // commits on a human's behalf shows up here, not in author.
   committerLogin  String?     @map("committer_login")
   authorKind      AuthorKind? @map("author_kind")
+  // How much the authorKind above is actually worth.
+  //
+  // The attribution widget reports "72% agent-written" as a fact, and it is
+  // only a fact for commits carrying hard evidence. Recording the difference is
+  // what lets the UI say how much of that number is evidence and how much is a
+  // guess — and it is the honest answer to the "verified / inferred / unknown"
+  // split the product spec asks for. Null means unclassified, which is a third
+  // thing again: not evidence, not a guess, just never looked at.
+  attributionConfidence AttributionConfidence? @map("attribution_confidence")
   // Which agent, when authorKind is `agent` — "Claude", "Copilot", "Devin".
   agentName       String?     @map("agent_name")
   createdAt       DateTime    @default(now()) @map("created_at")
