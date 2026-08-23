@@ -177,7 +177,8 @@ export const compareSubjectKey = (branchName: string, facts: BranchCompareFacts)
 export async function generateBranchCompare(
   repoId: string,
   branchName: string,
-  userId: string | null = null
+  userId: string | null = null,
+  evalOpts: { evalMode?: boolean; model?: string } = {}
 ): Promise<{ facts: BranchCompareFacts; body: BranchCompareBody; cached: boolean }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) throw new InsightError(`AI is not enabled for ${repo.owner}/${repo.name}`);
@@ -224,6 +225,7 @@ export async function generateBranchCompare(
     schema: RESPONSE_SCHEMA,
     systemInstruction: SYSTEM_INSTRUCTION,
     userId,
+    ...evalOpts,
   });
 
   // Paths are checked against the real file list rather than trusted. A theme

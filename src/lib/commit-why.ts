@@ -259,7 +259,8 @@ async function findLinkedPr(repoId: string, sha: string) {
 export async function generateCommitWhy(
   repoId: string,
   sha: string,
-  userId: string | null = null
+  userId: string | null = null,
+  evalOpts: { evalMode?: boolean; model?: string } = {}
 ): Promise<CommitWhyView> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) throw new InsightError(`AI is not enabled for ${repo.owner}/${repo.name}`);
@@ -322,6 +323,7 @@ export async function generateCommitWhy(
     schema: RESPONSE_SCHEMA,
     systemInstruction: SYSTEM_INSTRUCTION,
     userId,
+    ...evalOpts,
   });
 
   // Citations are checked, not trusted: an index outside the chain is dropped

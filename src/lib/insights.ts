@@ -29,6 +29,8 @@ export type InsightRun<T> = {
   insightId: string;
   /** True when this was served from an existing row — no provider was called, nobody was charged. */
   cached: boolean;
+  /** Which provider/model produced it. Only set when a call actually happened. */
+  model?: string;
 };
 
 /**
@@ -54,20 +56,41 @@ export async function runInsight<T>(params: {
   systemInstruction: string;
   /** Who asked: whose key pays, whose quota is charged. Null for scheduled work. */
   userId: string | null;
+  /**
+   * Eval mode: generate, return, and persist NOTHING.
+   *
+   * The eval runner is a first-class consumer of these same generators — the
+   * whole point is to measure what production would actually produce, so it
+   * must go through this function rather than a parallel copy that could drift
+   * from it. But it must not read the cache (every case would return the
+   * answer from before the prompt changed, measuring nothing), must not charge
+   * anyone (nobody asked), and must not write (a run against a candidate prompt
+   * would poison the rows real readers see).
+   */
+  evalMode?: boolean;
+  /**
+   * Overrides the model for this one call. Only the eval runner passes it —
+   * running one prompt against two models is what separates a prompt
+   * regression from a model regression, which is the reason lib/llm.ts has a
+   * provider seam at all (ROADMAP.md R3).
+   */
+  model?: string;
 }): Promise<InsightRun<T>> {
-  const { repoId, kind, meteredAs, subjectType, subjectKey, promptVersion, userId } = params;
+  const { repoId, kind, meteredAs, subjectType, subjectKey, promptVersion, userId, evalMode } = params;
 
-  const existing = await prisma.insight.findUnique({
-    where: {
-      repoId_subjectType_subjectKey_kind_promptVersion: {
-        repoId,
-        subjectType,
-        subjectKey,
-        kind,
-        promptVersion,
-      },
-    },
-  });
+  const existing = evalMode
+    ? null
+    : await prisma.insight.findUnique({
+        where: {
+          repoId_subjectType_subjectKey_kind_promptVersion: {
+            repoId,
+            subjectType,
+            subjectKey,
+            kind,
+            promptVersion,
+          },
+        },
+      });
   // A cache hit reaches no provider, so it charges no quota and bills no key.
   // This is checked before the allowance on purpose: a user at their limit can
   // still re-read what they already generated.
@@ -76,7 +99,7 @@ export async function runInsight<T>(params: {
   // The authoritative allowance check. The enqueue path checks too, so the UI
   // can refuse instantly, but a bound server action is directly callable and
   // only this one runs immediately before money is spent.
-  if (userId) {
+  if (userId && !evalMode) {
     const allowance = await checkAllowance(userId, meteredAs);
     if (!allowance.allowed) {
       throw new InsightError(
@@ -97,6 +120,7 @@ export async function runInsight<T>(params: {
       schema: params.schema,
       systemInstruction: params.systemInstruction,
       credentials,
+      model: params.model,
     });
   } catch (err) {
     // Their key, their problem to fix — but only if it was theirs. Flagging the
@@ -106,6 +130,12 @@ export async function runInsight<T>(params: {
       await markLlmKeyFailed(credentials.userId, (err as Error).message);
     }
     throw err;
+  }
+
+  // Nothing is written in eval mode — see the flag's own comment. The model
+  // that actually ran is reported back so a run can label its own results.
+  if (evalMode) {
+    return { body: result.data, insightId: "", cached: false, model: `${result.provider}/${result.model}` };
   }
 
   // Upsert rather than create: two jobs racing on the same inputs would
@@ -131,7 +161,7 @@ export async function runInsight<T>(params: {
     update: {},
   });
 
-  if (userId) {
+  if (userId && !evalMode) {
     await recordUsage({
       userId,
       kind: meteredAs,

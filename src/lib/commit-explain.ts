@@ -80,7 +80,8 @@ export type CommitExplainView = {
 export async function generateCommitExplanation(
   repoId: string,
   sha: string,
-  userId: string | null = null
+  userId: string | null = null,
+  evalOpts: { evalMode?: boolean; model?: string } = {}
 ): Promise<CommitExplainView> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) throw new InsightError(`AI is not enabled for ${repo.owner}/${repo.name}`);
@@ -168,6 +169,7 @@ export async function generateCommitExplanation(
     schema: RESPONSE_SCHEMA,
     systemInstruction: SYSTEM_INSTRUCTION,
     userId,
+    ...evalOpts,
   });
 
   return {

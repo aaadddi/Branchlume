@@ -9,7 +9,8 @@
     "migrate:deploy": "prisma migrate deploy",
     "lint": "eslint",
     "worker": "node --env-file=.env scripts/worker.ts",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "eval": "node --env-file=.env scripts/eval.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.120.0",
