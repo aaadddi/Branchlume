@@ -7,6 +7,7 @@ import { BranchCard } from "./branch-card";
 import { CommitsPanel, type MainCommit } from "./commits-panel";
 import { BranchStoryPanel } from "./branch-story-panel";
 import { BranchComparePanel } from "./branch-compare-panel";
+import { BranchRiskPanel } from "./branch-risk-panel";
 
 type Filter = "all" | "open" | "merged";
 
@@ -178,7 +179,7 @@ export function TimelineList({
    * while one is selected — the default branch has commits but no story, since
    * a story is about a bounded piece of work rather than a repo's mainline.
    */
-  const [panel, setPanel] = useState<"commits" | "story" | "vs main">("commits");
+  const [panel, setPanel] = useState<"commits" | "story" | "vs main" | "risk">("commits");
 
   /**
    * Rows by absolute position, filling in as they're fetched — the track the
@@ -446,7 +447,7 @@ export function TimelineList({
               story for the default branch otherwise, which has none to tell. */}
           {selectedBranch && (
             <div className="mb-2 flex gap-1" role="tablist">
-              {(["commits", "story", "vs main"] as const).map((tab) => (
+              {(["commits", "story", "vs main", "risk"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -475,6 +476,8 @@ export function TimelineList({
               branch={selectedBranch}
               colorIndex={selectedColorIndex}
             />
+          ) : selectedBranch && panel === "risk" ? (
+            <BranchRiskPanel key={selectedBranch} repoId={repoId} branch={selectedBranch} />
           ) : selectedBranch && panel === "vs main" ? (
             <BranchComparePanel
               key={selectedBranch}

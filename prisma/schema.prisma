@@ -415,6 +415,9 @@ enum InsightKind {
   // How one branch differs from its base (feature 8). The conflict detection is
   // deterministic; this kind covers only the themed grouping on top of it.
   compare
+  // What a change might break (feature 12). The bands are computed; this kind
+  // covers only the sentence explaining signals a rule already raised.
+  break_risk
   // How the system's shape changed over time (feature 5). subjectKey is a hash
   // of the milestone set, so it regenerates only when a NEW structural moment
   // lands — ordinary commits change nothing about it.

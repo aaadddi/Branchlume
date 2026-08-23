@@ -30,7 +30,7 @@ export type Expectation = {
 
 export type GoldenCase = {
   id: string;
-  kind: Extract<MeteredKind, "branch_story" | "commit_explain" | "why" | "compare" | "answer" | "architecture">;
+  kind: Extract<MeteredKind, "branch_story" | "commit_explain" | "why" | "compare" | "answer" | "architecture" | "impact">;
   /** Human-readable reason this case exists — read when it fails, so write it for that moment. */
   why: string;
   /** Which repo, by owner/name rather than uuid: a uuid is local to one database and a case file is not. */
@@ -111,6 +111,18 @@ export const GOLDEN_CASES: GoldenCase[] = [
       forbids: ["directory", "src/", "prisma/migrations"],
       minItems: 2,
       maxItems: 4,
+    },
+  },
+  {
+    id: "risk-is-hedged-and-never-asserts-breakage",
+    kind: "impact",
+    why: "This feature's only real failure mode is being believed when it is wrong. On its first live run the model invented a second migration filename that was never in its input; a path validator now drops any explanation naming an unknown file. This case guards the other half: the wording must hedge and must never claim something IS broken.",
+    repo: "aaadddi/Branchlume",
+    subject: "r2/ai-widgets",
+    expect: {
+      mentionsAny: ["worth checking", "could", "may", "might"],
+      forbids: ["is broken", "will break", "is a bug", "definitely"],
+      minItems: 1,
     },
   },
   {

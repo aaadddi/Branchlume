@@ -187,7 +187,8 @@ export type InsightJobData =
   | { kind: "explain"; repoId: string; userId: string | null; sha: string }
   | { kind: "why"; repoId: string; userId: string | null; sha: string }
   | { kind: "compare"; repoId: string; userId: string | null; branch: string }
-  | { kind: "architecture"; repoId: string; userId: string | null };
+  | { kind: "architecture"; repoId: string; userId: string | null }
+  | { kind: "risk"; repoId: string; userId: string | null; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -351,6 +352,17 @@ export async function enqueueArchitecture(
 
 /** One per repo: the subject is the whole repository, so two people asking collapse onto one job. */
 export const architectureJobId = (repoId: string) => `${repoId}-architecture`;
+
+export async function enqueueBreakRisk(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(breakRiskJobId(repoId, branch), { kind: "risk", repoId, userId, branch });
+}
+
+export const breakRiskJobId = (repoId: string, branch: string) =>
+  `${repoId}-risk-${branch}`.replace(/[:./]/g, "-");
 
 export async function enqueueBranchDigest(
   repoId: string,

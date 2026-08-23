@@ -29,7 +29,16 @@ const MIGRATION_PATH = /(^|\/)prisma\/migrations\/.*\.sql$/;
 const DESTRUCTIVE_SQL = /\bdrop\s+(table|column)\b|\brename\s+(table|column)\b/i;
 // Only worth flagging when there's no DEFAULT to backfill existing rows —
 // that's the shape that fails against real data, not just an empty table.
-const NOT_NULL_NO_DEFAULT = /\balter\s+table[\s\S]{0,200}?\bnot\s+null\b(?![\s\S]{0,40}\bdefault\b)/i;
+//
+// Scoped to a SINGLE statement with [^;], which is load-bearing. The previous
+// version used [\s\S] and a lazy quantifier, so on a migration whose ALTER
+// TABLE *did* carry a DEFAULT the engine simply backtracked and matched a NOT
+// NULL inside a following CREATE TABLE — where NOT NULL is entirely safe,
+// because the table is new and empty. Both migrations added in this session
+// tripped it that way. A rule that fires on `ADD COLUMN ... NOT NULL DEFAULT
+// 'free'` is worse than no rule: it is the false positive that teaches people
+// to stop reading warnings.
+const NOT_NULL_NO_DEFAULT = /\balter\s+table\b[^;]*?\bnot\s+null\b(?![^;]{0,40}\bdefault\b)/i;
 
 const AUTH_PATH = /(^|\/)(src\/)?(auth|lib\/(auth|session|crypto|user-github|github-app))[^/]*\.(ts|tsx|js)$/i;
 

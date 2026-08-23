@@ -8,6 +8,7 @@ import { generateCommitExplanation } from "../lib/commit-explain.ts";
 import { generateCommitWhy } from "../lib/commit-why.ts";
 import { generateBranchCompare } from "../lib/branch-compare.ts";
 import { generateArchitecture } from "../lib/architecture.ts";
+import { generateBreakRisk } from "../lib/break-risk.ts";
 import { InsightError } from "../lib/insights.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
@@ -27,9 +28,10 @@ async function processInsight(job: Job<InsightJobData>) {
   // Switched on the discriminant rather than an array membership test: only the
   // former narrows the union, and these variants carry different payloads.
   const { kind } = job.data;
-  if (kind === "story" || kind === "compare" || kind === "explain" || kind === "why" || kind === "architecture") {
+  if (kind === "story" || kind === "compare" || kind === "explain" || kind === "why" || kind === "architecture" || kind === "risk") {
     try {
       if (job.data.kind === "architecture") return await generateArchitecture(job.data.repoId, job.data.userId);
+      if (job.data.kind === "risk") return await generateBreakRisk(job.data.repoId, job.data.branch, job.data.userId);
       if (job.data.kind === "story") return await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId);
       if (job.data.kind === "compare") return await generateBranchCompare(job.data.repoId, job.data.branch, job.data.userId);
       if (job.data.kind === "explain") return await generateCommitExplanation(job.data.repoId, job.data.sha, job.data.userId);

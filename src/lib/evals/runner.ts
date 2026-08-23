@@ -20,6 +20,7 @@ import { generateCommitWhy } from "../commit-why.ts";
 import { generateBranchCompare } from "../branch-compare.ts";
 import { askRepo } from "../ask.ts";
 import { generateArchitecture } from "../architecture.ts";
+import { generateBreakRisk } from "../break-risk.ts";
 
 export type Failure = { assertion: string; detail: string };
 
@@ -86,6 +87,13 @@ function flatten(kind: GoldenCase["kind"], body: unknown): { text: string; itemC
     }
     case "answer":
       return { text: String(b.answer ?? ""), itemCount: ((b.usedEvidence as number[]) ?? []).length };
+    case "impact": {
+      const areas = (b.areas as Array<{ area: string; band: string; explanation: string | null }>) ?? [];
+      return {
+        text: areas.map((a) => `${a.area} ${a.band} ${a.explanation ?? ""}`).join(" "),
+        itemCount: areas.length,
+      };
+    }
     case "architecture": {
       const versions = (b.versions as Array<{ label: string; period: string; components: string[]; note: string }>) ?? [];
       return {
@@ -185,6 +193,9 @@ async function runOne(c: GoldenCase, model?: string): Promise<CaseResult> {
         break;
       case "architecture":
         body = (await generateArchitecture(repo.id, null, { evalMode: true, model })).body;
+        break;
+      case "impact":
+        body = await generateBreakRisk(repo.id, c.subject, null, { evalMode: true, model });
         break;
     }
 
