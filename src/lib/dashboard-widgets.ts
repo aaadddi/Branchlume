@@ -21,6 +21,7 @@ export const SINGLETON_WIDGET_TYPES = [
   "stale_branches",
   "stale_issues",
   "unusual",
+  "contributors",
 ] as const;
 
 export type SingletonWidgetType = (typeof SINGLETON_WIDGET_TYPES)[number];
@@ -37,6 +38,10 @@ export const WIDGET_CATALOG: Record<SingletonWidgetType, { label: string; descri
   sync_health: { label: "Sync health", description: "Any repo that's failed to sync, or is syncing right now." },
   stale_branches: { label: "Stale branches", description: "Open branches with no activity in a while." },
   stale_issues: { label: "Stale issues", description: "Open issues with no activity in a while." },
+  contributors: {
+    label: "Who's contributing",
+    description: "Everyone active across your repos, how much of their work is agent-written, and where it lands.",
+  },
   unusual: {
     label: "Unusual changes",
     description: "Pull requests far larger than their repo's normal, and where the change lands.",

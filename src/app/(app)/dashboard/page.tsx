@@ -25,6 +25,8 @@ import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
 import { AnomalyWidget } from "@/components/dashboard/anomaly-widget";
 import { detectAnomalies } from "@/lib/anomalies";
+import { ContributorsWidget } from "@/components/dashboard/contributors-widget";
+import { getContributorsForUser } from "@/lib/contributor-queries";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
 import { DigestWidget } from "@/components/dashboard/digest-widget";
@@ -197,6 +199,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     syncHealthRepos,
     staleBranches,
     anomalies,
+    contributors,
     staleIssues,
     pinnedBranchesMap,
     digests,
@@ -263,6 +266,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     widgetConfig.enabled.sync_health ? getSyncHealthForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.unusual ? detectAnomalies(repoIds) : Promise.resolve([]),
+    widgetConfig.enabled.contributors ? getContributorsForUser(userId, range.from) : Promise.resolve([]),
     widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
     widgetConfig.enabled.digest ? getDigestsForUser(userId, digestPeriod) : Promise.resolve([]),
@@ -398,6 +402,9 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
         {widgetConfig.enabled.open_prs && <OpenPRsWidget prs={openPRItems} />}
         {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
         {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
+        {widgetConfig.enabled.contributors && (
+          <ContributorsWidget contributors={contributors} rangeLabel={range.from ? range.label : "all time"} />
+        )}
         {widgetConfig.enabled.unusual && <AnomalyWidget anomalies={anomalies} />}
         {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
         {widgetConfig.enabled.stale_issues && <StaleIssuesWidget issues={staleIssues} />}
