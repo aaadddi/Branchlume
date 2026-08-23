@@ -1,5 +1,19 @@
 import { WidgetCard } from "@/components/dashboard/widget-card";
+import { relativeTime } from "@/lib/format";
 import type { AttributionStats } from "@/lib/attribution-queries";
+import type { Contributor } from "@/lib/contributor-queries";
+
+/**
+ * Who wrote the code here — the repo-level split, and the people behind it.
+ *
+ * These shipped as two widgets and should not have. "72% agent-written" and
+ * "Aditya: 25 commits, 72% agent" are the same question at two zooms, and
+ * splitting them meant the per-person card had to repeat the headline number to
+ * make sense on its own, while the repo-level card had to carry an area
+ * breakdown that the per-person rows already implied. Merged, each half does
+ * the job the other was duplicating: the number states the situation, the rows
+ * say who it is made of.
+ */
 
 function BotIcon() {
   return (
@@ -17,7 +31,15 @@ const SEGMENTS = [
   { key: "unclassified", label: "Unclassified", color: "var(--border)" },
 ] as const;
 
-export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionStats; rangeLabel: string }) {
+export function AttributionWidget({
+  stats,
+  contributors,
+  rangeLabel,
+}: {
+  stats: AttributionStats;
+  contributors: Contributor[];
+  rangeLabel: string;
+}) {
   const pct = (n: number) => (stats.total === 0 ? 0 : Math.round((n / stats.total) * 100));
   const agentPct = pct(stats.agent);
 
@@ -61,6 +83,13 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
                   {stats.confidence.unknown} unrecorded
                 </span>
               )}
+              {/* Agent names ride the same line rather than taking their own.
+                  "Claude (18)" beside "18 verified" is one sentence, and after
+                  the merge this card had two rows spending themselves on the
+                  same fact. */}
+              {stats.agents.length > 0 && (
+                <span className="text-muted-faint">{stats.agents.map((a) => `${a.name} (${a.count})`).join(", ")}</span>
+              )}
             </p>
           )}
 
@@ -87,12 +116,49 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
             })}
           </div>
 
-          {/* Folded onto the confidence line rather than given a row of its
-              own — "Claude (18)" beside "18 verified" is the same sentence. */}
-          {stats.agents.length > 0 && (
-            <p className="mt-1 text-[11px] text-muted-faint">
-              {stats.agents.map((a) => `${a.name} (${a.count})`).join(", ")}
-            </p>
+
+
+          {contributors.length > 0 && (
+            <div className="mt-3 border-t border-border pt-2.5">
+              {contributors.map((c) => {
+                const share = c.commits === 0 ? 0 : Math.round((c.agentCommits / c.commits) * 100);
+                return (
+                  <div key={c.login} className="flex items-center gap-2.5 py-1">
+                    {c.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element -- GitHub avatar, external host
+                      <img src={c.avatarUrl} alt="" className="h-5 w-5 shrink-0 rounded-full object-cover" />
+                    ) : (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-sunken text-[8px] font-semibold text-muted">
+                        {c.login.slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground">{c.name ?? c.login}</span>
+                    {/* Per-person agent share, which is the column that makes
+                        this a Branchlume widget rather than a commit-count
+                        leaderboard any Git host already shows. */}
+                    {c.agentCommits > 0 && (
+                      <span
+                        className="shrink-0 text-[11px] tabular-nums"
+                        style={{ color: "var(--branch-violet)" }}
+                        title={
+                          c.agentVerified === c.agentCommits
+                            ? "Every agent commit stated it — a trailer or a known agent identity"
+                            : `${c.agentVerified} of ${c.agentCommits} stated it; the rest were deduced from cadence`
+                        }
+                      >
+                        {share}% agent
+                      </span>
+                    )}
+                    <span className="w-14 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-faint">
+                      {c.commits}
+                    </span>
+                    <span className="w-14 shrink-0 truncate text-right text-[11px] text-muted-faint">
+                      {relativeTime(c.lastActive)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           {/* Collapsed by default. It is the glance number's supporting

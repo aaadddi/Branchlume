@@ -25,7 +25,6 @@ import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
 import { AnomalyWidget } from "@/components/dashboard/anomaly-widget";
 import { detectAnomalies } from "@/lib/anomalies";
-import { ContributorsWidget } from "@/components/dashboard/contributors-widget";
 import { QuietStrip } from "@/components/dashboard/quiet-strip";
 import { getContributorsForUser } from "@/lib/contributor-queries";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
@@ -267,7 +266,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     widgetConfig.enabled.sync_health ? getSyncHealthForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.unusual ? detectAnomalies(repoIds) : Promise.resolve([]),
-    widgetConfig.enabled.contributors ? getContributorsForUser(userId, range.from) : Promise.resolve([]),
+    widgetConfig.enabled.attribution ? getContributorsForUser(userId, range.from) : Promise.resolve([]),
     widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
     widgetConfig.enabled.digest ? getDigestsForUser(userId, digestPeriod) : Promise.resolve([]),
@@ -403,8 +402,6 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
           quiet.push({ label: "Unusual changes", note: "Recent pull requests are all close to this repo's usual size." });
         if (widgetConfig.enabled.activity && activityEvents.length === 0)
           quiet.push({ label: "Activity", note: "Nothing synced yet." });
-        if (widgetConfig.enabled.contributors && contributors.length === 0)
-          quiet.push({ label: "Contributors", note: "No commits in this range." });
         // Mirrors RiskWidget's own emptiness test. Kept in step by the guard
         // below rendering on exactly the inverse condition, so the widget and
         // the strip can never both claim this slot.
@@ -445,10 +442,8 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
           // range.label is "this week" for the unfiltered "all" case (the
           // Overview widget's default framing); attribution with from=null
           // genuinely counts everything, so it needs the honest label.
-          <AttributionWidget stats={attribution} rangeLabel={range.from ? range.label : "all time"} />
-        )}
-        {widgetConfig.enabled.contributors && contributors.length > 0 && (
-          <ContributorsWidget
+          <AttributionWidget
+            stats={attribution}
             contributors={contributors.slice(0, GLANCE_ROWS)}
             rangeLabel={range.from ? range.label : "all time"}
           />
