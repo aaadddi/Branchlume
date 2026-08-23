@@ -5,6 +5,7 @@ import { INSIGHT_QUEUE, type InsightJobData } from "../lib/queue.ts";
 import { generateDigestForWindow, generateBranchDigest, DigestError } from "../lib/digest.ts";
 import { generateBranchStory } from "../lib/branch-story.ts";
 import { generateCommitExplanation } from "../lib/commit-explain.ts";
+import { generateCommitWhy } from "../lib/commit-why.ts";
 import { InsightError } from "../lib/insights.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
@@ -21,11 +22,11 @@ async function processInsight(job: Job<InsightJobData>) {
   // Stories have no status row to mark, so they short-circuit the digest
   // error handling below entirely — a failed job is visible through the queue,
   // which is also how the UI learns it is still generating.
-  if (job.data.kind === "story" || job.data.kind === "explain") {
+  if (job.data.kind === "story" || job.data.kind === "explain" || job.data.kind === "why") {
     try {
-      return job.data.kind === "story"
-        ? await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId)
-        : await generateCommitExplanation(job.data.repoId, job.data.sha, job.data.userId);
+      if (job.data.kind === "story") return await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId);
+      if (job.data.kind === "explain") return await generateCommitExplanation(job.data.repoId, job.data.sha, job.data.userId);
+      return await generateCommitWhy(job.data.repoId, job.data.sha, job.data.userId);
     } catch (err) {
       if (err instanceof InsightError) throw new UnrecoverableError((err as Error).message);
       throw err;

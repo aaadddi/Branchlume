@@ -80,6 +80,7 @@ model Repo {
   insights     Insight[]
   digests      Digest[]
   reads        RepoRead[]
+  commitFiles  CommitFile[]
 
   @@unique([owner, name])
   // Serves resync-scan-worker.ts's scanForDueRepos() query directly — it
@@ -362,6 +363,36 @@ model Issue {
   @@map("issues")
 }
 
+// Which files a commit touched. The backbone of "connected files" and "why did
+// this change happen" (AI-FEATURES.md features 3 and 2): both answer questions
+// about a file's history across commits, which nothing in this schema could
+// express before — Event stores messages, never paths.
+//
+// Populated OPPORTUNISTICALLY, never by a dedicated walk. GitHub's cheap
+// commit-history sync carries no per-file data; only GET /commits/{sha} does,
+// one call per commit, which is exactly the unbounded per-commit cost the
+// change-chips route already refuses to pay at sync time. So rows are written
+// whenever a file list is in hand for another reason (a commit opened in the
+// UI, an explanation generated) plus a small per-sync backfill budget, and the
+// table fills in over time instead of in one burst.
+//
+// Rows are immutable once written: a commit's file list cannot change.
+model CommitFile {
+  id        String @id @default(uuid())
+  repoId    String @map("repo_id")
+  repo      Repo   @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  sha       String
+  path      String
+  status    String
+  additions Int    @default(0)
+  deletions Int    @default(0)
+
+  @@unique([repoId, sha, path])
+  // Serves the co-change query directly: "which commits touched this path".
+  @@index([repoId, path])
+  @@map("commit_files")
+}
+
 // --- AI change intelligence (ROADMAP.md R1) ---
 
 enum InsightKind {
@@ -375,6 +406,12 @@ enum InsightKind {
   // how far it reaches. subjectType "commit", subjectKey the sha — which is
   // immutable, so unlike every other kind this one never needs invalidating.
   commit_explain
+  // Why a change happened (AI-FEATURES.md feature 2). The evidence chain is
+  // assembled in SQL; the model only narrates what it is handed.
+  why
+  // Which areas a change is likely to reach (feature 3). The coupling graph
+  // itself is deterministic — this kind covers only the sentence naming them.
+  impact
 }
 
 // One stored LLM output. Deliberately generic over what it describes

@@ -16,6 +16,7 @@ import { getOctokit } from "./github-sync.ts";
 import { resolveSyncToken } from "./user-github.ts";
 import { runInsight, InsightError } from "./insights.ts";
 import { getCommitDetail } from "./commit-detail.ts";
+import { persistCommitFiles } from "./commit-files.ts";
 import type { JsonSchema } from "./llm.ts";
 
 export const COMMIT_EXPLAIN_PROMPT_VERSION = 1;
@@ -133,6 +134,14 @@ export async function generateCommitExplanation(
   // range. Reuses the forever-cache in lib/diffs.ts, so a commit already
   // fetched for a branch story costs nothing here.
   const diff = await fetchRangeDiff(getOctokit(token), repo.owner, repo.name, parent, commit.sha);
+
+  // Same opportunistic capture as the chips route: the file list is already
+  // here, and the connected-files tab in the same drawer needs it.
+  void persistCommitFiles(
+    repoId,
+    commit.sha,
+    diff.files.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions }))
+  ).catch(() => {});
 
   const prompt = [
     `Repository: ${repo.owner}/${repo.name}`,

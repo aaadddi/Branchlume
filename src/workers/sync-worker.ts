@@ -18,6 +18,8 @@ import { rollupAggregates } from "../lib/aggregates.ts";
 import { upsertBranches } from "../lib/branches.ts";
 import { upsertPullRequests } from "../lib/pull-requests.ts";
 import { upsertIssues } from "../lib/issues.ts";
+import { backfillCommitFiles } from "../lib/commit-files.ts";
+import { getCommitDetail } from "../lib/commit-detail.ts";
 import { resolveSyncToken } from "../lib/user-github.ts";
 
 // Safety cap so one job invocation can't run forever on a huge repo;
@@ -295,6 +297,19 @@ async function processFullSync(job: Job<RepoSyncJobData>) {
   // Issue snapshot — Phase 4 (roadmap), its own repo-level tab, not folded
   // into the cross-repo Tracker dashboard.
   await upsertIssues(repo.id, issueSnapshots);
+
+  // A few commits' file lists per sync, no more (see backfillCommitFiles).
+  // Deliberately last and deliberately swallowed: this is enrichment for the
+  // connected-files and why features, and a repo's sync must not be marked
+  // failed because an optional extra could not be fetched.
+  try {
+    const filled = await backfillCommitFiles(repo.id, (sha) =>
+      getCommitDetail(token, repo.owner, repo.name, sha)
+    );
+    if (filled > 0) console.log(`[sync] ${repo.owner}/${repo.name} — recorded file lists for ${filled} commits`);
+  } catch (err) {
+    console.warn(`[sync] ${repo.owner}/${repo.name} — commit-file backfill skipped: ${(err as Error).message}`);
+  }
 
   const syncCompletedAt = new Date();
   await rollupAggregates(repo.id, previousSyncedAt ?? EPOCH, syncCompletedAt);

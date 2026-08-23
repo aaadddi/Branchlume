@@ -5,6 +5,7 @@ import { userCanReadRepo } from "@/lib/repo-access";
 import { resolveSyncToken } from "@/lib/user-github";
 import { getCommitDetail } from "@/lib/commit-detail";
 import { aggregateChips } from "@/lib/change-chips";
+import { persistCommitFiles } from "@/lib/commit-files";
 
 /**
  * Change-chip badges and total lines changed for a page of commits, computed
@@ -48,6 +49,11 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
   const results = await Promise.allSettled(
     shas.map(async (sha) => {
       const detail = await getCommitDetail(token, repo.owner, repo.name, sha);
+      // Opportunistic capture: this route already holds the file list, and
+      // CommitFile exists precisely so nothing has to fetch one twice. Not
+      // awaited into the response path — a write failure must not cost the
+      // reader their chips.
+      void persistCommitFiles(repo.id, sha, detail.files).catch(() => {});
       // Summed from the same per-file list the chips are classified from
       // (not GitHub's separate `stats` field, which some commit shapes —
       // e.g. certain merges — omit) so the two numbers can never disagree.

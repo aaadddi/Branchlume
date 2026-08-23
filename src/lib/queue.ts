@@ -184,7 +184,8 @@ export type InsightJobData =
     }
   | { kind: "branch"; repoId: string; userId: string | null; branch: string }
   | { kind: "story"; repoId: string; userId: string | null; branch: string }
-  | { kind: "explain"; repoId: string; userId: string | null; sha: string };
+  | { kind: "explain"; repoId: string; userId: string | null; sha: string }
+  | { kind: "why"; repoId: string; userId: string | null; sha: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -316,6 +317,16 @@ export async function enqueueCommitExplanation(
 }
 
 export const commitExplainJobId = (repoId: string, sha: string) => `${repoId}-explain-${sha}`;
+
+export async function enqueueCommitWhy(
+  repoId: string,
+  sha: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(commitWhyJobId(repoId, sha), { kind: "why", repoId, userId, sha });
+}
+
+export const commitWhyJobId = (repoId: string, sha: string) => `${repoId}-why-${sha}`;
 
 export async function enqueueBranchDigest(
   repoId: string,

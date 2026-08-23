@@ -2,15 +2,16 @@
 
 import { useEffect, useState } from "react";
 import type { CommitExplainBody } from "@/lib/commit-explain";
+import { CommitWhyTab } from "./commit-why-tab";
+import { ConnectedFilesTab } from "./connected-files-tab";
 
 /**
  * One commit, opened from a row in the commits panel (AI-FEATURES.md features
  * 7, 2, 3).
  *
- * Ships with the "What changed" tab only. The shell exists now so that "Why"
- * and "Connected files" slot in without a redesign — both depend on file-level
- * history that isn't persisted yet, and inventing the layout twice is the
- * expensive way to find out it was wrong.
+ * Three tabs, each answering a different question about the same commit: what
+ * it did, why it happened, and what else it touches. Each fetches only when
+ * opened, so a reader who only wants one never pays for the other two.
  *
  * A drawer rather than a route: the commits panel is the reader's place in the
  * list, and a full page navigation loses it. Escape and the backdrop both
@@ -24,6 +25,14 @@ type ExplainResponse =
   | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
 
 const POLL_MS = 3000;
+
+type TabId = "what" | "why" | "connected";
+
+const TABS: Array<{ id: TabId; label: string }> = [
+  { id: "what", label: "What changed" },
+  { id: "why", label: "Why" },
+  { id: "connected", label: "Connected files" },
+];
 
 const REACH_TONE: Record<CommitExplainBody["reach"], { label: string; color: string; soft: string }> = {
   high: { label: "High reach", color: "var(--danger)", soft: "var(--danger-soft)" },
@@ -59,6 +68,7 @@ export function CommitDrawer({
   timestamp: string | null;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<TabId>("what");
   const [state, setState] = useState<ExplainResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -149,21 +159,33 @@ export function CommitDrawer({
             </button>
           </div>
 
-          {/* One tab today. Rendered as a strip anyway so adding Why and
-              Connected files later is an array entry, not a layout change. */}
           <div className="mt-3 flex gap-1" role="tablist">
-            <span
-              role="tab"
-              aria-selected="true"
-              className="rounded-lg px-2.5 py-1 text-xs font-medium"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
-            >
-              What changed
-            </span>
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+                style={
+                  tab === t.id
+                    ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }
+                    : { color: "var(--muted)" }
+                }
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         </header>
 
         <div className="px-5 py-4">
+          {tab === "why" && <CommitWhyTab repoId={repoId} owner={owner} repoName={repoName} sha={sha} />}
+          {tab === "connected" && <ConnectedFilesTab repoId={repoId} owner={owner} repoName={repoName} sha={sha} />}
+
+          {tab === "what" && (
+          <>
           {error && (
             <p
               className="mb-3 rounded-lg px-3 py-2 text-xs"
@@ -275,6 +297,8 @@ export function CommitDrawer({
                 <span>{new Date(state.generatedAt).toLocaleDateString()}</span>
               </div>
             </>
+          )}
+          </>
           )}
         </div>
       </aside>
