@@ -37,6 +37,8 @@ export type AskResult = {
   retrieval: Retrieval["counts"];
   terms: string[];
   cached: boolean;
+  /** Null when the answer came from retrieval alone, with no model call to judge. */
+  insightId: string | null;
 };
 
 const RESPONSE_SCHEMA: JsonSchema = {
@@ -150,6 +152,7 @@ export async function askRepo(params: {
       retrieval: retrieval.counts,
       terms: retrieval.terms,
       cached: false,
+      insightId: null,
     };
   }
 
@@ -173,7 +176,7 @@ export async function askRepo(params: {
 
   const release = await acquireSlot(userId);
   try {
-    const { body, cached } = await runInsight<AskBody>({
+    const { body, cached, insightId } = await runInsight<AskBody>({
       repoId,
       kind: "answer",
       meteredAs: "answer",
@@ -199,6 +202,7 @@ export async function askRepo(params: {
       retrieval: retrieval.counts,
       terms: retrieval.terms,
       cached,
+      insightId,
     };
   } finally {
     await release();

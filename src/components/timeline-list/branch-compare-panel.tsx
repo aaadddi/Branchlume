@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { BranchCompareBody, BranchCompareFacts } from "@/lib/branch-compare";
+import { InsightFeedback } from "@/components/insight-feedback";
 
 /**
  * How a branch differs from its base (AI-FEATURES.md feature 8).
@@ -20,7 +21,7 @@ import type { BranchCompareBody, BranchCompareFacts } from "@/lib/branch-compare
 type CompareResponse = {
   facts: BranchCompareFacts;
   themes:
-    | { status: "ready"; body: BranchCompareBody; model: string; generatedAt: string }
+    | { status: "ready"; body: BranchCompareBody; model: string; generatedAt: string; insightId: string }
     | { status: "pending" }
     | { status: "failed" }
     | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -261,6 +262,13 @@ export function BranchComparePanel({
       </div>
 
       </>
+      )}
+
+      {themes.status === "ready" && (
+        <div className="mt-4 flex items-start justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
+          <span className="truncate pt-0.5">{themes.model}</span>
+          <InsightFeedback insightId={themes.insightId} />
+        </div>
       )}
 
       {!facts.alreadyMerged && facts.areas.length > 0 && (

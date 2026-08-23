@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AskResult } from "@/lib/ask";
+import { InsightFeedback } from "@/components/insight-feedback";
 
 /**
  * Ask this repo (AI-FEATURES.md features 4 + 13).
@@ -222,10 +223,19 @@ export function AskRepo({ repoId, owner, repoName }: { repoId: string; owner: st
                 </>
               )}
 
-              <p className="mt-3 border-t border-border pt-2 text-[10px] leading-relaxed text-muted-faint">
-                Answered from commit messages, pull requests and reviews — not from reading the code as it stands
-                today.
-              </p>
+              <div className="mt-3 flex items-start justify-between gap-3 border-t border-border pt-2">
+                <p className="text-[10px] leading-relaxed text-muted-faint">
+                  Answered from commit messages, pull requests and reviews — not from reading the code as it stands
+                  today.
+                </p>
+                {/* Only when a model actually answered. A retrieval-only reply
+                    ("nothing mentions redis") has no generated output to judge. */}
+                {result.insightId && (
+                  <div className="shrink-0 font-mono text-[10px] text-muted-faint">
+                    <InsightFeedback insightId={result.insightId} />
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

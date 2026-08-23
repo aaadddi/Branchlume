@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { CommitExplainBody } from "@/lib/commit-explain";
 import { CommitWhyTab } from "./commit-why-tab";
 import { ConnectedFilesTab } from "./connected-files-tab";
+import { InsightFeedback } from "@/components/insight-feedback";
 
 /**
  * One commit, opened from a row in the commits panel (AI-FEATURES.md features
@@ -19,7 +20,7 @@ import { ConnectedFilesTab } from "./connected-files-tab";
  */
 
 type ExplainResponse =
-  | { status: "ready"; explanation: CommitExplainBody; model: string; generatedAt: string }
+  | { status: "ready"; explanation: CommitExplainBody; model: string; generatedAt: string; insightId: string }
   | { status: "pending" }
   | { status: "failed" }
   | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -292,9 +293,9 @@ export function CommitDrawer({
                 <p className="mt-2 text-xs leading-relaxed text-muted">{state.explanation.reachReason}</p>
               </div>
 
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
-                <span className="truncate">{state.model}</span>
-                <span>{new Date(state.generatedAt).toLocaleDateString()}</span>
+              <div className="mt-4 flex items-start justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
+                <span className="truncate pt-0.5">{state.model}</span>
+                <InsightFeedback insightId={state.insightId} />
               </div>
             </>
           )}

@@ -447,7 +447,8 @@ model Insight {
   tokensOut     Int         @default(0) @map("tokens_out")
   createdAt     DateTime    @default(now()) @map("created_at")
 
-  digests Digest[]
+  digests  Digest[]
+  feedback InsightFeedback[]
 
   @@unique([repoId, subjectType, subjectKey, kind, promptVersion])
   @@index([repoId, createdAt])
@@ -547,6 +548,42 @@ model RepoRead {
   @@map("repo_reads")
 }
 
+// One person's verdict on one generated insight.
+//
+// The point is not a satisfaction score. The prompt count in this app went from
+// one to nine in a single session with no way to tell whether any edit made
+// things better, and the eval golden set (ROADMAP.md R3) needs real judgements
+// about real outputs to be seeded from. A thumbs-down with a note is one row of
+// that set; without this table the set has to be written from imagination.
+//
+// It is also the gate on the two features deliberately not built yet
+// (architecture evolution, break prediction): both make claims that are wrong
+// often enough to need measuring, and measuring starts here.
+//
+// Per user, not per repo: two people can reasonably disagree about whether a
+// summary was useful, and averaging that away loses the disagreement, which is
+// the interesting part.
+model InsightFeedback {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  insightId String   @map("insight_id")
+  insight   Insight  @relation(fields: [insightId], references: [id], onDelete: Cascade)
+  helpful   Boolean
+  // Optional free text, only ever prompted for on a thumbs-down. "It was
+  // wrong" is a data point; "it cited a PR that has nothing to do with this"
+  // is a test case.
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, insightId])
+  // Serves "show me everything people marked unhelpful", which is the query the
+  // golden set is actually built from.
+  @@index([insightId])
+  @@map("insight_feedback")
+}
+
 // --- Auth.js (NextAuth v5) adapter models ---
 // GitHub OAuth login only; access tokens live in Account.access_token,
 // encrypted at rest via Postgres column encryption / pgcrypto in production.
@@ -584,6 +621,7 @@ model User {
   riskFlagReviews  RiskFlagReview[]
   llmKey           UserLlmKey?
   aiUsage          AiUsage[]
+  insightFeedback  InsightFeedback[]
 
   @@map("users")
 }

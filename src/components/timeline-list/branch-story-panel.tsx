@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { BranchStoryBody } from "@/lib/branch-story";
 import { branchColor } from "./branch-card";
+import { InsightFeedback } from "@/components/insight-feedback";
 
 /**
  * The story for one branch (AI-FEATURES.md feature 1).
@@ -18,7 +19,7 @@ import { branchColor } from "./branch-card";
  */
 
 type StoryResponse =
-  | { status: "ready"; story: BranchStoryBody; model: string; generatedAt: string }
+  | { status: "ready"; story: BranchStoryBody; model: string; generatedAt: string; insightId: string }
   | { status: "pending" }
   | { status: "failed" }
   | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -261,9 +262,9 @@ export function BranchStoryPanel({
             </div>
           )}
 
-          <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
-            <span className="truncate">{state.model}</span>
-            <span>{new Date(state.generatedAt).toLocaleDateString()}</span>
+          <div className="mt-4 flex items-start justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
+            <span className="truncate pt-0.5">{state.model}</span>
+            <InsightFeedback insightId={state.insightId} />
           </div>
         </>
       )}

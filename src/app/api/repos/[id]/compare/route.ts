@@ -24,7 +24,7 @@ import { checkAllowance } from "@/lib/entitlements";
 type CompareResponse = {
   facts: BranchCompareFacts;
   themes:
-    | { status: "ready"; body: BranchCompareBody; model: string; generatedAt: string }
+    | { status: "ready"; body: BranchCompareBody; model: string; generatedAt: string; insightId: string }
     | { status: "pending" }
     | { status: "failed" }
     | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -70,7 +70,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
         promptVersion: BRANCH_COMPARE_PROMPT_VERSION,
       },
     },
-    select: { body: true, model: true, createdAt: true },
+    select: { id: true, body: true, model: true, createdAt: true },
   });
 
   if (insight) {
@@ -81,6 +81,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
         body: insight.body as BranchCompareBody,
         model: insight.model,
         generatedAt: insight.createdAt.toISOString(),
+        insightId: insight.id,
       },
     } satisfies CompareResponse);
   }

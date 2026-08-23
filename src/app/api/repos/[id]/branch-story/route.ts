@@ -20,7 +20,7 @@ import { checkAllowance } from "@/lib/entitlements";
  */
 
 type StoryResponse =
-  | { status: "ready"; story: BranchStoryBody; model: string; generatedAt: string }
+  | { status: "ready"; story: BranchStoryBody; model: string; generatedAt: string; insightId: string }
   | { status: "pending" }
   | { status: "failed" }
   | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -68,7 +68,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
         promptVersion: BRANCH_STORY_PROMPT_VERSION,
       },
     },
-    select: { body: true, model: true, createdAt: true },
+    select: { id: true, body: true, model: true, createdAt: true },
   });
 
   if (insight) {
@@ -77,6 +77,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/repos/[i
       story: insight.body as BranchStoryBody,
       model: insight.model,
       generatedAt: insight.createdAt.toISOString(),
+      insightId: insight.id,
     } satisfies StoryResponse);
   }
 

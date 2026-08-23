@@ -17,7 +17,7 @@ import { checkAllowance } from "@/lib/entitlements";
 
 type WhyResponse = {
   chain: WhyLink[];
-  narrative: { status: "ready"; body: CommitWhyBody; model: string; generatedAt: string } | { status: "pending" } | { status: "failed" } | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
+  narrative: { status: "ready"; body: CommitWhyBody; model: string; generatedAt: string; insightId: string } | { status: "pending" } | { status: "failed" } | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
 };
 
 async function loadContext(repoId: string, sha: string) {
@@ -58,7 +58,7 @@ export async function GET(_request: NextRequest, ctx: RouteContext<"/api/repos/[
         promptVersion: COMMIT_WHY_PROMPT_VERSION,
       },
     },
-    select: { body: true, model: true, createdAt: true },
+    select: { id: true, body: true, model: true, createdAt: true },
   });
 
   if (insight) {
@@ -69,6 +69,7 @@ export async function GET(_request: NextRequest, ctx: RouteContext<"/api/repos/[
         body: insight.body as CommitWhyBody,
         model: insight.model,
         generatedAt: insight.createdAt.toISOString(),
+        insightId: insight.id,
       },
     } satisfies WhyResponse);
   }

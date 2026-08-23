@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { CommitWhyBody, WhyLink } from "@/lib/commit-why";
+import { InsightFeedback } from "@/components/insight-feedback";
 
 /**
  * Why this commit happened (AI-FEATURES.md feature 2).
@@ -16,7 +17,7 @@ import type { CommitWhyBody, WhyLink } from "@/lib/commit-why";
 type WhyResponse = {
   chain: WhyLink[];
   narrative:
-    | { status: "ready"; body: CommitWhyBody; model: string; generatedAt: string }
+    | { status: "ready"; body: CommitWhyBody; model: string; generatedAt: string; insightId: string }
     | { status: "pending" }
     | { status: "failed" }
     | { status: "none"; canGenerate: boolean; reason?: "plan" | "quota" | "ai_disabled" };
@@ -234,9 +235,9 @@ export function CommitWhyTab({
       )}
 
       {narrative.status === "ready" && (
-        <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
-          <span className="truncate">{narrative.model}</span>
-          <span>{new Date(narrative.generatedAt).toLocaleDateString()}</span>
+        <div className="mt-4 flex items-start justify-between gap-3 border-t border-border pt-2 font-mono text-[10px] text-muted-faint">
+          <span className="truncate pt-0.5">{narrative.model}</span>
+          <InsightFeedback insightId={narrative.insightId} />
         </div>
       )}
     </>
