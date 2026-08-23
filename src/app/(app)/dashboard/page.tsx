@@ -26,6 +26,7 @@ import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widge
 import { AnomalyWidget } from "@/components/dashboard/anomaly-widget";
 import { detectAnomalies } from "@/lib/anomalies";
 import { ContributorsWidget } from "@/components/dashboard/contributors-widget";
+import { QuietStrip } from "@/components/dashboard/quiet-strip";
 import { getContributorsForUser } from "@/lib/contributor-queries";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
@@ -308,6 +309,17 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
       : trendPoints.reduce((sum, p) => sum + p.value, 0);
   const trend = computeTrend(trendPoints);
 
+  /**
+   * How many rows a glance widget shows.
+   *
+   * Every list widget rendered its whole array, which put three cards at 764px
+   * on a 634px viewport — each one taller than the screen it was meant to be
+   * glanced at. Grid rows stretch to their tallest sibling, so one unbounded
+   * list also inflated every short widget beside it. Each of these widgets
+   * links to a full view; the card is the summary.
+   */
+  const GLANCE_ROWS = 4;
+
   const activityEvents: ActivityEvent[] = recentEvents.map((e) => ({
     id: e.id,
     type: e.type,
@@ -373,43 +385,97 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
         <DashboardCustomizePanel enabled={widgetConfig.enabled} toggleAction={toggleWidgetAction} />
       </div>
 
-      {/* Grid, not a single full-width stack — a widget only takes the
-          full row when its content actually needs the room (a stat+chart
-          combo, a list that regularly runs long, a card grid of pins).
-          Everything else is one column wide so two short widgets (e.g.
-          "Sync health" saying "nothing to check" and "Stale branches"
-          saying the same) sit side by side instead of each claiming a
-          mostly-empty full-width row. */}
-      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Enabled, but with nothing in them. Rendered as one line rather than
+          a card each — see QuietStrip. */}
+      {(() => {
+        const quiet: Array<{ label: string; note: string }> = [];
+        if (widgetConfig.enabled.needs_attention && attentionPRs.length === 0)
+          quiet.push({ label: "Needs attention", note: "No PR has failing checks, changes requested, or has gone stale." });
+        if (widgetConfig.enabled.open_prs && openPRItems.length === 0)
+          quiet.push({ label: "Open PRs", note: "Nothing open right now." });
+        if (widgetConfig.enabled.sync_health && syncHealthRepos.length === 0)
+          quiet.push({ label: "Sync health", note: "Every repo synced without error." });
+        if (widgetConfig.enabled.stale_branches && staleBranches.length === 0)
+          quiet.push({ label: "Stale branches", note: "No open branch has gone quiet." });
+        if (widgetConfig.enabled.stale_issues && staleIssues.length === 0)
+          quiet.push({ label: "Stale issues", note: "No open issue has gone quiet." });
+        if (widgetConfig.enabled.unusual && anomalies.length === 0)
+          quiet.push({ label: "Unusual changes", note: "Recent pull requests are all close to this repo's usual size." });
+        if (widgetConfig.enabled.activity && activityEvents.length === 0)
+          quiet.push({ label: "Activity", note: "Nothing synced yet." });
+        if (widgetConfig.enabled.contributors && contributors.length === 0)
+          quiet.push({ label: "Contributors", note: "No commits in this range." });
+        // Mirrors RiskWidget's own emptiness test. Kept in step by the guard
+        // below rendering on exactly the inverse condition, so the widget and
+        // the strip can never both claim this slot.
+        if (widgetConfig.enabled.risk && digests.length > 0 && !digests.some((d) => d.riskFlags.length > 0))
+          quiet.push({ label: "Needs your eyes", note: "No migrations, auth changes, or deleted tests flagged." });
+        return <div className="mt-4"><QuietStrip items={quiet} /></div>;
+      })()}
+
+      {/* Three columns on a wide screen, not two. These widgets are short
+          lists and stat blocks; at two columns each card stretched to fill a
+          half-width row and the page became a scroll. Full-width is reserved
+          for the few that genuinely need it. */}
+      {/* Masonry, not a grid.
+      
+          These cards have genuinely different natural heights — a stat block is
+          a third of a list — and in a grid every row is as tall as its tallest
+          member, so a short widget leaves a hole beneath it that reads as
+          broken layout rather than as a short widget. Columns pack instead.
+      
+          The trade is reading order: content flows down column one before
+          column two, so ordering below is priority order down a column rather
+          than across a row. Full-width widgets cannot participate in a column
+          flow, so they sit outside it, below. */}
+      <div className="mt-4 columns-1 gap-3 md:columns-2 xl:columns-3 [&>*]:mb-3 [&>*]:break-inside-avoid-column">
+        {/* First, because "what happened while I was away" is the question the
+            product exists to answer. */}
         {widgetConfig.enabled.digest && (
-          <div className="lg:col-span-2">
-            <DigestWidget digests={digests} generateAction={generateDigestAction} period={digestPeriod} />
-          </div>
+          <DigestWidget digests={digests} generateAction={generateDigestAction} period={digestPeriod} />
         )}
-        {widgetConfig.enabled.attribution && attribution && (
+        {widgetConfig.enabled.risk && (digests.length === 0 || digests.some((d) => d.riskFlags.length > 0)) && (
+          <RiskWidget digests={digests} toggleAction={toggleRiskFlagAction} />
+        )}
+        {widgetConfig.enabled.needs_attention && attentionPRs.length > 0 && (
+          <NeedsAttentionWidget prs={attentionPRs.slice(0, GLANCE_ROWS)} />
+        )}
+        {widgetConfig.enabled.unusual && anomalies.length > 0 && <AnomalyWidget anomalies={anomalies.slice(0, 1)} />}
+        {widgetConfig.enabled.attribution && attribution && attribution.total > 0 && (
           // range.label is "this week" for the unfiltered "all" case (the
           // Overview widget's default framing); attribution with from=null
           // genuinely counts everything, so it needs the honest label.
           <AttributionWidget stats={attribution} rangeLabel={range.from ? range.label : "all time"} />
         )}
-        {widgetConfig.enabled.risk && <RiskWidget digests={digests} toggleAction={toggleRiskFlagAction} />}
-        {widgetConfig.enabled.repos && (
-          <div className="lg:col-span-2">
-            <ReposWidget repos={repoSummaries} />
-          </div>
+        {widgetConfig.enabled.contributors && contributors.length > 0 && (
+          <ContributorsWidget
+            contributors={contributors.slice(0, GLANCE_ROWS)}
+            rangeLabel={range.from ? range.label : "all time"}
+          />
         )}
-        {widgetConfig.enabled.needs_attention && <NeedsAttentionWidget prs={attentionPRs} />}
-        {widgetConfig.enabled.open_prs && <OpenPRsWidget prs={openPRItems} />}
-        {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
-        {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
-        {widgetConfig.enabled.contributors && (
-          <ContributorsWidget contributors={contributors} rangeLabel={range.from ? range.label : "all time"} />
+        {widgetConfig.enabled.open_prs && openPRItems.length > 0 && (
+          <OpenPRsWidget prs={openPRItems.slice(0, GLANCE_ROWS)} />
         )}
-        {widgetConfig.enabled.unusual && <AnomalyWidget anomalies={anomalies} />}
-        {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
-        {widgetConfig.enabled.stale_issues && <StaleIssuesWidget issues={staleIssues} />}
+        {widgetConfig.enabled.activity && activityEvents.length > 0 && (
+          <ActivityWidget events={activityEvents.slice(0, GLANCE_ROWS)} />
+        )}
+        {widgetConfig.enabled.sync_health && syncHealthRepos.length > 0 && (
+          <SyncHealthWidget repos={syncHealthRepos.slice(0, GLANCE_ROWS)} />
+        )}
+        {widgetConfig.enabled.stale_branches && staleBranches.length > 0 && (
+          <StaleBranchesWidget branches={staleBranches.slice(0, GLANCE_ROWS)} />
+        )}
+        {widgetConfig.enabled.stale_issues && staleIssues.length > 0 && (
+          <StaleIssuesWidget issues={staleIssues.slice(0, GLANCE_ROWS)} />
+        )}
+      </div>
+
+      {/* The wide ones, outside the column flow. Each is a table or a card grid
+          that needs the full width to be readable at all. */}
+      <div className="grid grid-cols-1 gap-3">
+        {widgetConfig.enabled.repos && <ReposWidget repos={repoSummaries} />}
         {widgetConfig.enabled.overview && (
-          <div className="lg:col-span-2">
+          <div>
             <OverviewWidget
               repoCount={repos.length}
               branchCount={totalOpenBranches}
@@ -421,7 +487,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
             />
           </div>
         )}
-        <div className="lg:col-span-2">
+        <div>
           <PinnedReposWidget
             repos={pinnedRepos}
             availableRepos={availableToPin}

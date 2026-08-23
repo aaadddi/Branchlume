@@ -87,19 +87,29 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
             })}
           </div>
 
+          {/* Folded onto the confidence line rather than given a row of its
+              own — "Claude (18)" beside "18 verified" is the same sentence. */}
           {stats.agents.length > 0 && (
-            <p className="mt-3 text-xs text-muted">
+            <p className="mt-1 text-[11px] text-muted-faint">
               {stats.agents.map((a) => `${a.name} (${a.count})`).join(", ")}
             </p>
           )}
 
+          {/* Collapsed by default. It is the glance number's supporting
+              detail rather than the number itself, it is the single tallest
+              thing in this card, and the Contributors widget now reports areas
+              per person — so open by choice, not by default. */}
           {stats.areas.length > 0 && (
-            <div className="mt-3 border-t border-border pt-3">
-              <p className="text-[11px] font-medium uppercase tracking-[0.1em] text-muted-faint">
+            <details className="group mt-3 border-t border-border pt-3">
+              <summary className="cursor-pointer list-none text-[11px] font-medium uppercase tracking-[0.1em] text-muted-faint hover:text-muted">
                 Where agent work lands
-              </p>
+                <span className="ml-1 inline-block transition-transform group-open:rotate-90">&rsaquo;</span>
+              </summary>
               <div className="mt-2 flex flex-col gap-1.5">
-                {stats.areas.map((a) => {
+                {/* Three, not five. This is the glance number's supporting
+                    detail, and five bars made the card taller than the viewport
+                    it sits in. */}
+                {stats.areas.slice(0, 3).map((a) => {
                   const share = a.total === 0 ? 0 : Math.round((a.agent / a.total) * 100);
                   return (
                     <div
@@ -132,7 +142,7 @@ export function AttributionWidget({ stats, rangeLabel }: { stats: AttributionSta
                 From {stats.areaCoverage.commitsWithFiles} of {stats.areaCoverage.commitsTotal} commits with recorded
                 file history
               </p>
-            </div>
+            </details>
           )}
 
           {stats.mergedPRs > 0 && (
