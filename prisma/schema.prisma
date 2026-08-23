@@ -412,6 +412,9 @@ enum InsightKind {
   // Which areas a change is likely to reach (feature 3). The coupling graph
   // itself is deterministic — this kind covers only the sentence naming them.
   impact
+  // How one branch differs from its base (feature 8). The conflict detection is
+  // deterministic; this kind covers only the themed grouping on top of it.
+  compare
 }
 
 // One stored LLM output. Deliberately generic over what it describes

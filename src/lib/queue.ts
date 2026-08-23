@@ -185,7 +185,8 @@ export type InsightJobData =
   | { kind: "branch"; repoId: string; userId: string | null; branch: string }
   | { kind: "story"; repoId: string; userId: string | null; branch: string }
   | { kind: "explain"; repoId: string; userId: string | null; sha: string }
-  | { kind: "why"; repoId: string; userId: string | null; sha: string };
+  | { kind: "why"; repoId: string; userId: string | null; sha: string }
+  | { kind: "compare"; repoId: string; userId: string | null; branch: string };
 
 export const INSIGHT_QUEUE = "insight";
 
@@ -327,6 +328,18 @@ export async function enqueueCommitWhy(
 }
 
 export const commitWhyJobId = (repoId: string, sha: string) => `${repoId}-why-${sha}`;
+
+export async function enqueueBranchCompare(
+  repoId: string,
+  branch: string,
+  userId: string | null = null
+): Promise<{ enqueued: boolean }> {
+  return enqueueInsightJob(branchCompareJobId(repoId, branch), { kind: "compare", repoId, userId, branch });
+}
+
+/** Sanitised like the other job ids — BullMQ rejects `:` and branch names are full of `/`. */
+export const branchCompareJobId = (repoId: string, branch: string) =>
+  `${repoId}-compare-${branch}`.replace(/[:./]/g, "-");
 
 export async function enqueueBranchDigest(
   repoId: string,

@@ -6,6 +6,7 @@ import { generateDigestForWindow, generateBranchDigest, DigestError } from "../l
 import { generateBranchStory } from "../lib/branch-story.ts";
 import { generateCommitExplanation } from "../lib/commit-explain.ts";
 import { generateCommitWhy } from "../lib/commit-why.ts";
+import { generateBranchCompare } from "../lib/branch-compare.ts";
 import { InsightError } from "../lib/insights.ts";
 import { isLlmConfigured } from "../lib/llm.ts";
 
@@ -22,9 +23,13 @@ async function processInsight(job: Job<InsightJobData>) {
   // Stories have no status row to mark, so they short-circuit the digest
   // error handling below entirely — a failed job is visible through the queue,
   // which is also how the UI learns it is still generating.
-  if (job.data.kind === "story" || job.data.kind === "explain" || job.data.kind === "why") {
+  // Switched on the discriminant rather than an array membership test: only the
+  // former narrows the union, and these variants carry different payloads.
+  const { kind } = job.data;
+  if (kind === "story" || kind === "compare" || kind === "explain" || kind === "why") {
     try {
       if (job.data.kind === "story") return await generateBranchStory(job.data.repoId, job.data.branch, job.data.userId);
+      if (job.data.kind === "compare") return await generateBranchCompare(job.data.repoId, job.data.branch, job.data.userId);
       if (job.data.kind === "explain") return await generateCommitExplanation(job.data.repoId, job.data.sha, job.data.userId);
       return await generateCommitWhy(job.data.repoId, job.data.sha, job.data.userId);
     } catch (err) {
