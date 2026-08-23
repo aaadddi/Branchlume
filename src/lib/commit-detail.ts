@@ -1,7 +1,12 @@
-import { redis } from "./redis";
-import { getOctokit } from "./github-sync";
+import { redis } from "./redis.ts";
+import { getOctokit } from "./github-sync.ts";
 
 /**
+ * Relative .ts imports, not extensionless: this module became reachable from
+ * the standalone worker (plain `node`, no bundler resolution) when commit
+ * explanations started falling back to it for branch commits. Same rule as
+ * lib/queue.ts.
+ *
  * Fetch-or-cache for a single commit's full detail (message, author, and
  * per-file additions/deletions) — shared by the commit-detail route and the
  * change-chips batch route, so a commit opened through either path warms the

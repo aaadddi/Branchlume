@@ -31,15 +31,16 @@ async function loadContext(repoId: string, sha: string) {
     return { error: NextResponse.json({ error: "not found" }, { status: 404 }) } as const;
   }
 
-  // Checked against synced history rather than taken on trust: the sha comes
-  // from a URL, and it decides which commit's source code gets sent to a model.
-  // Same type filter the generator uses — a sha that only has a `branch_created`
-  // row is not a commit this endpoint can explain.
-  const event = await prisma.event.findFirst({
-    where: { repoId, sha, type: { in: ["commit", "merge"] } },
-    select: { sha: true },
-  });
-  if (!event) return { error: NextResponse.json({ error: "commit not found" }, { status: 404 }) } as const;
+  // Shape-checked, not existence-checked. Requiring an Event row looked like a
+  // tighter guard but was simply wrong: Event only covers the default branch,
+  // so it rejected every feature-branch commit — the ones this feature is most
+  // wanted on. Access is already established above, and a caller with repo
+  // access can read any sha in it anyway, so the only thing left worth
+  // enforcing is that the value is a sha rather than something being smuggled
+  // into a GitHub API path.
+  if (!/^[0-9a-f]{40}$/.test(sha)) {
+    return { error: NextResponse.json({ error: "not a commit sha" }, { status: 400 }) } as const;
+  }
 
   return { repo, userId } as const;
 }
