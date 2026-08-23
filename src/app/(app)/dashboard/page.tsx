@@ -23,6 +23,8 @@ import { ActivityWidget, type ActivityEvent } from "@/components/dashboard/activ
 import { OverviewWidget } from "@/components/dashboard/overview-widget";
 import { SyncHealthWidget } from "@/components/dashboard/sync-health-widget";
 import { StaleBranchesWidget } from "@/components/dashboard/stale-branches-widget";
+import { AnomalyWidget } from "@/components/dashboard/anomaly-widget";
+import { detectAnomalies } from "@/lib/anomalies";
 import { StaleIssuesWidget } from "@/components/dashboard/stale-issues-widget";
 import { PinnedReposWidget, type PinnedRepoCard } from "@/components/dashboard/pinned-repos-widget";
 import { DigestWidget } from "@/components/dashboard/digest-widget";
@@ -194,6 +196,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     openPRs,
     syncHealthRepos,
     staleBranches,
+    anomalies,
     staleIssues,
     pinnedBranchesMap,
     digests,
@@ -259,6 +262,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
     }),
     widgetConfig.enabled.sync_health ? getSyncHealthForUser(userId) : Promise.resolve([]),
     widgetConfig.enabled.stale_branches ? getStaleBranchesForUser(userId) : Promise.resolve([]),
+    widgetConfig.enabled.unusual ? detectAnomalies(repoIds) : Promise.resolve([]),
     widgetConfig.enabled.stale_issues ? getStaleIssuesForUser(userId) : Promise.resolve([]),
     pinnedIds.length > 0 ? getTopBranchesByRepo(pinnedIds) : Promise.resolve(new Map()),
     widgetConfig.enabled.digest ? getDigestsForUser(userId, digestPeriod) : Promise.resolve([]),
@@ -394,6 +398,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
         {widgetConfig.enabled.open_prs && <OpenPRsWidget prs={openPRItems} />}
         {widgetConfig.enabled.activity && <ActivityWidget events={activityEvents} />}
         {widgetConfig.enabled.sync_health && <SyncHealthWidget repos={syncHealthRepos} />}
+        {widgetConfig.enabled.unusual && <AnomalyWidget anomalies={anomalies} />}
         {widgetConfig.enabled.stale_branches && <StaleBranchesWidget branches={staleBranches} />}
         {widgetConfig.enabled.stale_issues && <StaleIssuesWidget issues={staleIssues} />}
         {widgetConfig.enabled.overview && (
