@@ -415,6 +415,10 @@ enum InsightKind {
   // How one branch differs from its base (feature 8). The conflict detection is
   // deterministic; this kind covers only the themed grouping on top of it.
   compare
+  // An answer to a free-text question about the repository (features 4 + 13).
+  // subjectKey is a hash of the normalized question, so the same question asked
+  // twice — by the same person or a teammate — is answered once.
+  answer
 }
 
 // One stored LLM output. Deliberately generic over what it describes
