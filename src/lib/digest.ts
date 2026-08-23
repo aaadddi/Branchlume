@@ -11,11 +11,9 @@
 // the prompt and its schema are provider-neutral (JsonSchema, not any one
 // SDK's type) so the same digest can be produced on the app's key or a user's
 // own Gemini/OpenAI/Anthropic key.
-import { createHash } from "node:crypto";
 import { prisma } from "./prisma.ts";
-import { generateJson, LlmAuthError, type JsonSchema } from "./llm.ts";
-import { resolveLlmCredentials, markLlmKeyFailed } from "./llm-credentials.ts";
-import { checkAllowance, recordUsage } from "./entitlements.ts";
+import { type JsonSchema } from "./llm.ts";
+import { runInsight, hashInput } from "./insights.ts";
 import { fetchRangeDiff, renderDiffForPrompt } from "./diffs.ts";
 import { detectRiskSignals, type RiskFlag } from "./risk-signals.ts";
 import { getOctokit } from "./github-sync.ts";
@@ -51,7 +49,7 @@ const RESPONSE_SCHEMA: JsonSchema = {
     headline: {
       type: "string",
       description:
-        "ONE short sentence (max ~20 words) for the whole window. Plain terms. Do not list every area touched — name the most significant change.",
+        "ONE short sentence (max ~20 words) for the whole window. Plain terms. Do not list every area touched — name the most significant change. Must not contain the words comprehensive, robust, significantly, various, or enhanced.",
     },
     narratives: {
       type: "array",
@@ -102,6 +100,7 @@ Your job is comprehension, not review. Rules:
 - Be BRIEF. Titles are scanned in a collapsed list; summaries are at most two sentences. Density over completeness — a reader who wants everything can read the diff. Do not enumerate every file or feature touched.
 - Never invent a change you cannot see in the diff. If patches were omitted, reason only from the file list and say so.
 - Plain language. No marketing tone, no praise, no filler.
+- NEVER use these words, in any field: comprehensive, robust, seamless, powerful, significantly, various, enhanced, improved, leverage. They describe nothing. Say what changed, or how much. This rule has been broken before — check your output against it before returning.
 - Put every commit into exactly one narrative, or account for it in minorNote.
 - Some entries are "Merge pull request #N from owner/branch-name" commits — these mark a PR boundary and carry no code of their own. If a narrative corresponds to a specific PR, include that merge commit's own sha in commitShas alongside the real commits, so the PR (and its source branch) stays identifiable. Never invent a PR or branch name that is not literally present in a commit line.`;
 
@@ -129,11 +128,6 @@ Combined diff for this window:
 ${diffText}`;
 }
 
-/** Stable across re-runs: identical inputs must produce an identical hash so the Insight unique key can dedupe them. */
-function hashInput(prompt: string): string {
-  return createHash("sha256").update(prompt).digest("hex");
-}
-
 /**
  * Shared by both digest paths (time-windowed and per-branch): risk-flag the
  * diff, build the prompt, reuse a cached Insight or pay for a fresh one, and
@@ -146,6 +140,7 @@ async function runDigestPipeline(params: {
   digestId: string;
   /** Who asked, and therefore whose key pays and whose quota is charged. Null for scheduled work. */
   userId: string | null;
+  evalOpts?: { evalMode?: boolean; model?: string };
   /** Everything shown to the model — commits AND merges, so a merge's "from owner/branch" text is visible for citation. */
   promptCommits: PromptCommit[];
   /** What the UI calls "N commits" — real commits only, so a merge-structural row never inflates the displayed count. */
@@ -154,8 +149,8 @@ async function runDigestPipeline(params: {
   headSha: string;
   windowStart: Date;
   windowEnd: Date;
-}): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[] }> {
-  const { repo, digestId, userId, promptCommits, commitCount, baseSha, headSha, windowStart, windowEnd } = params;
+}): Promise<{ digestId: string; status: "ready"; riskFlags: RiskFlag[]; body?: DigestBody }> {
+  const { repo, digestId, userId, promptCommits, commitCount, baseSha, headSha, evalOpts = {} } = params;
 
   const token = await resolveSyncToken(repo);
   if (!token) throw new DigestError(`no usable GitHub token for ${repo.owner}/${repo.name}`);
@@ -168,88 +163,33 @@ async function runDigestPipeline(params: {
   const prompt = buildPrompt(`${repo.owner}/${repo.name}`, promptCommits, renderDiffForPrompt(diff));
   const inputHash = hashInput(prompt);
 
-  const existing = await prisma.insight.findUnique({
-    where: {
-      repoId_subjectType_subjectKey_kind_promptVersion: {
-        repoId: repo.id,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-      },
-    },
+  // Routed through runInsight rather than calling generateJson directly.
+  //
+  // This module predates that helper and kept its own copy of the same five
+  // steps — cache lookup, allowance check, credentials, generate, meter — which
+  // then quietly drifted: when per-kind model tiers landed, every other kind
+  // picked up its tier and the digest did not, because the tier is applied
+  // inside runInsight. The digest is the product's founding feature and was the
+  // one prompt silently left on the fast model.
+  //
+  // Duplicated logic does not stay duplicated; it stays until it diverges.
+  const { insightId, body } = await runInsight<DigestBody>({
+    repoId: repo.id,
+    kind: "digest",
+    meteredAs: "digest",
+    subjectType: "window",
+    subjectKey: inputHash,
+    promptVersion: DIGEST_PROMPT_VERSION,
+    prompt,
+    schema: RESPONSE_SCHEMA,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    userId,
+    ...evalOpts,
   });
 
-  let insightId: string;
-  if (existing) {
-    // A cache hit reached no provider, so it charges no quota and bills no key.
-    // This is why a re-opened dashboard and a BullMQ retry are both free.
-    insightId = existing.id;
-  } else {
-    // The authoritative allowance check: the enqueue path checked too, so the
-    // UI could refuse instantly, but a bound server action is directly callable
-    // and only this one runs immediately before money is spent.
-    if (userId) {
-      const allowance = await checkAllowance(userId, "digest");
-      if (!allowance.allowed) {
-        throw new DigestError(
-          allowance.reason === "plan"
-            ? "Digests are not included on your plan"
-            : `Monthly digest limit reached (${allowance.used}/${allowance.limit})`
-        );
-      }
-    }
-
-    const credentials = await resolveLlmCredentials(userId);
-    if (!credentials) throw new DigestError("no LLM provider is configured");
-
-    let result;
-    try {
-      result = await generateJson<DigestBody>({
-        prompt,
-        schema: RESPONSE_SCHEMA,
-        systemInstruction: SYSTEM_INSTRUCTION,
-        credentials,
-      });
-    } catch (err) {
-      // Their key, their problem to fix — but only if it was theirs. Flagging
-      // the row stops every later job silently falling back onto our bill
-      // without the user ever being told the key went bad.
-      if (err instanceof LlmAuthError && credentials.userId) {
-        await markLlmKeyFailed(credentials.userId, (err as Error).message);
-      }
-      throw err;
-    }
-
-    if (userId) {
-      await recordUsage({
-        userId,
-        kind: "digest",
-        ownKey: Boolean(credentials.userId),
-        tokensIn: result.tokensIn,
-        tokensOut: result.tokensOut,
-      });
-    }
-    const created = await prisma.insight.create({
-      data: {
-        repoId: repo.id,
-        subjectType: "window",
-        subjectKey: inputHash,
-        kind: "digest",
-        promptVersion: DIGEST_PROMPT_VERSION,
-        model: result.model,
-        inputHash,
-        body: result.data as object,
-        tokensIn: result.tokensIn,
-        tokensOut: result.tokensOut,
-      },
-    });
-    insightId = created.id;
-    console.log(
-      `[digest] ${repo.owner}/${repo.name} ${windowStart.toISOString()}..${windowEnd.toISOString()} — ` +
-        `${commitCount} commits, ${result.tokensIn} in / ${result.tokensOut} out (${result.provider}/${result.model})`
-    );
-  }
+  // Eval runs write nothing, so there is no Digest row to update and no status
+  // to report — just the body the assertions read.
+  if (evalOpts.evalMode) return { digestId, status: "ready", riskFlags, body };
 
   await prisma.digest.update({
     where: { id: digestId },
@@ -389,8 +329,9 @@ export async function generateDigestForWindow(
 export async function generateBranchDigest(
   repoId: string,
   branchName: string,
-  userId: string | null = null
-): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[] }> {
+  userId: string | null = null,
+  evalOpts: { evalMode?: boolean; model?: string } = {}
+): Promise<{ digestId: string; status: "ready" | "empty"; riskFlags: RiskFlag[]; body?: DigestBody }> {
   const repo = await prisma.repo.findUniqueOrThrow({ where: { id: repoId } });
   if (!repo.aiEnabled) {
     throw new DigestError(`AI is not enabled for ${repo.owner}/${repo.name}`);
@@ -448,5 +389,6 @@ export async function generateBranchDigest(
     headSha: branch.headSha,
     windowStart,
     windowEnd,
+    evalOpts,
   });
 }

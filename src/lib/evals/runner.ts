@@ -21,6 +21,7 @@ import { generateBranchCompare } from "../branch-compare.ts";
 import { askRepo } from "../ask.ts";
 import { generateArchitecture } from "../architecture.ts";
 import { generateBreakRisk } from "../break-risk.ts";
+import { generateBranchDigest } from "../digest.ts";
 
 export type Failure = { assertion: string; detail: string };
 
@@ -88,6 +89,13 @@ function refused(kind: GoldenCase["kind"], text: string, itemCount: number | nul
 function flatten(kind: GoldenCase["kind"], body: unknown): { text: string; itemCount: number | null } {
   const b = body as Record<string, unknown>;
   switch (kind) {
+    case "digest": {
+      const narratives = (b.narratives as Array<{ title: string; summary: string }>) ?? [];
+      return {
+        text: [b.headline, b.minorNote, ...narratives.map((n) => `${n.title} ${n.summary}`)].filter(Boolean).join(" "),
+        itemCount: narratives.length,
+      };
+    }
     case "branch_story": {
       const stages = (b.stages as Array<{ label: string; detail: string }>) ?? [];
       return {
@@ -198,6 +206,9 @@ async function runOne(c: GoldenCase, model?: string): Promise<CaseResult> {
   try {
     let body: unknown;
     switch (c.kind) {
+      case "digest":
+        body = (await generateBranchDigest(repo.id, c.subject, null, { evalMode: true, model })).body;
+        break;
       case "branch_story":
         body = (await generateBranchStory(repo.id, c.subject, null, { evalMode: true, model })).story;
         break;

@@ -30,7 +30,7 @@ export type Expectation = {
 
 export type GoldenCase = {
   id: string;
-  kind: Extract<MeteredKind, "branch_story" | "commit_explain" | "why" | "compare" | "answer" | "architecture" | "impact">;
+  kind: Extract<MeteredKind, "digest" | "branch_story" | "commit_explain" | "why" | "compare" | "answer" | "architecture" | "impact">;
   /** Human-readable reason this case exists — read when it fails, so write it for that moment. */
   why: string;
   /** Which repo, by owner/name rather than uuid: a uuid is local to one database and a case file is not. */
@@ -48,6 +48,19 @@ export type GoldenCase = {
  * case below is a real failure observed while building these features.
  */
 export const GOLDEN_CASES: GoldenCase[] = [
+  {
+    id: "digest-groups-and-avoids-filler",
+    kind: "digest",
+    why: "The founding feature was the only prompt with no case, and it showed: it was silently left on the fast model when tiering landed, and its first run on Pro said 'syncs are now more comprehensive' — a banned word its instruction never actually banned. Narratives must also be themes, never one per commit.",
+    repo: "aaadddi/Branchlume",
+    subject: "fix/reinstall-relinks-repos",
+    expect: {
+      mentionsAny: ["install", "sync", "webhook", "repo"],
+      forbids: ["comprehensive", "robust", "significantly", "various"],
+      minItems: 1,
+      maxItems: 6,
+    },
+  },
   {
     id: "story-single-commit-branch",
     kind: "branch_story",
